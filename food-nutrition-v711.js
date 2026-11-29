@@ -125,7 +125,7 @@
     if(originalAlias(itemName(item))==='griechischerjoghurt'&&
        (data?.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&/^griechischer joghurt (?:2 %|9,4 %)$/.test(text(row.family_name))))return null;
     const unit=text(item.unit);
-    if(ref.unit==='g'&&!['g','kg','stück','scheibe','päckchen','packung'].includes(unit))return null;
+    if(ref.unit==='g'&&!['g','kg','stück','scheibe','scheiben','päckchen','packung'].includes(unit))return null;
     if(ref.unit==='ml'&&!['ml','l'].includes(unit))return null;
     const product={
       product_name:'Nährwertreferenz: '+itemName(item),
@@ -852,7 +852,7 @@
     if(values.length)return qty*values[0];
 
     const note=String(source?.stock?.note||'');
-    const unitPattern=unit==='zehe'?'zehe(?:n)?':unit==='scheibe'?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
+    const unitPattern=unit==='zehe'?'zehe(?:n)?':/^scheiben?$/.test(unit)?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
     if(unitPattern){
       const match=note.match(new RegExp('([0-9]+(?:[.,][0-9]+)?)\\s*g\\s+pro\\s+'+unitPattern,'i'));
       if(match){
@@ -1187,7 +1187,7 @@
     }else if(unit==='stück'&&name==='birne'){
       // User's recorded whole pear weights, latest 267g on 21.11.
       grams=q*267;profile={kcal:58,protein:.3,fat:.29,carbs:13.16};
-    }else if(unit==='scheibe'&&name==='vollkornbrot'){
+    }else if(/^scheiben?$/.test(unit)&&name==='vollkornbrot'){
       // Existing BLS B101000 50g planning slice, not a physical Harry slice.
       grams=q*50;profile=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
     }else return null;
@@ -1284,7 +1284,7 @@
           stock.is_active!==false&&number(stock.quantity)>0&&
           familyMatch(itemName(item),stock.family_name));
         const unit=text(item.unit);
-        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&unit==='scheibe')&&key(itemName(item))!=='hokkaidokürbis')){
+        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&/^scheiben?$/.test(unit))&&key(itemName(item))!=='hokkaidokürbis')){
           missing.push(...(familyNutrition.missing||[itemName(item)]));continue;
         }
       }
@@ -1432,7 +1432,7 @@
         stock.is_active!==false&&number(stock.quantity)>0&&
         familyMatch(name,stock.family_name));
       const fallbackForUnlabeledProduce=key(name)==='hokkaidokürbis';
-      const specialBread=key(name)==='vollkornbrot'&&text(item.unit)==='scheibe';
+      const specialBread=key(name)==='vollkornbrot'&&/^scheiben?$/.test(text(item.unit));
       if(ref&&(!hasPhysicalStock||specialBread||fallbackForUnlabeledProduce)&&basisAmount(item,ref)!==null){
         // A documented public approximation is not a *missing* label:
         // show ca./Referenzwerte in the calculator, not a false emergency alert.
