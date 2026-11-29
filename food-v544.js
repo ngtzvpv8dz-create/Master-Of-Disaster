@@ -4470,6 +4470,30 @@
 
   // V802: Only user-initiated meal changes may exceed the goal,
   // and only after an explicit confirmation. Never alter any ingredient here.
+  function dailyCalorieLimit(date){
+    const weekday=new Date(String(date)+'T12:00:00Z').getUTCDay();
+    return weekday===0||weekday===6?2200:1800;
+  }
+  function onlyNonIncreasingIngredientEdit(previous,proposed){
+    const key=item=>JSON.stringify([String(item.name||ingredientName(item)||'').trim().toLowerCase(),
+      String(item.unit||'').trim().toLowerCase(),String(item.inventory_id||''),item.eaten_only_extra===true,
+      item.explicit_stock_selection===true,item.allocation_override||null]);
+    const unused=[...previous];
+    return proposed.every(item=>{
+      const qty=num(item.quantity);
+      const idx=unused.findIndex(old=>key(old)===key(item)&&
+        (!item.id||String(old.id)===String(item.id))&&
+        (qty===null?num(old.quantity)===null:num(old.quantity)!==null&&qty<=num(old.quantity)));
+      if(idx<0)return false;
+      unused.splice(idx,1);
+      return true;
+    });
+  }
+  function needsDailyKcalConfirmation(before,after,onlyReduction){
+    if(!after?.complete||after.kcal<=dailyCalorieLimit(after.date))return false;
+    return before?.complete===true?after.kcal>(before.kcal||0)+0.5:!onlyReduction;
+  }
+
   async function confirmDailyKcalChange(meal,proposedIngredients){
     const api=window.__modFoodNutritionV711;
     if(!api?.previewMealDayCalories)throw new Error('Die Kalorienkontrolle ist noch nicht geladen. Bitte FOOD einmal neu öffnen.');
@@ -4478,11 +4502,13 @@
     // A missing product nutritional profile is handled by the existing
     // ingredient-nutrition alarm. Do not invent an extra confirmation prompt.
     if(!after?.complete)return true;
-    if(after.kcal>1800&&(before?.complete!==true||after.kcal>(before.kcal||0)+0.5)){
+    const limit=dailyCalorieLimit(after.date);
+    const onlyReduction=onlyNonIncreasingIngredientEdit(meal.ingredients||[],proposedIngredients);
+    if(needsDailyKcalConfirmation(before,after,onlyReduction)){
       const date=new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Berlin'})
         .format(new Date(String(after.date)+'T12:00:00Z'));
       return confirm('Kalorienziel überschritten\n\n'+date+': '+after.kcal+
-        ' kcal geplant, '+(after.kcal-1800)+' kcal über dem Ziel von 1.800 kcal.\n\n'+
+        ' kcal geplant, '+(after.kcal-limit)+' kcal über dem Ziel von '+limit.toLocaleString('de-DE')+' kcal.\n\n'+
         'Trotzdem die tatsächlichen Mengen speichern?\n'+
         'OK = Änderung übernehmen · Abbrechen = weiter bearbeiten');
     }
@@ -4521,6 +4547,7 @@
         return {inventory_id:inventoryId,name,quantity,unit,quantity_confirmed:quantity!==null};
       });
 
+      if(!ingredients.length)throw new Error('Eine Mahlzeit benötigt mindestens eine Zutat.');
       if(!(await confirmDailyKcalChange(meal,ingredients)))return false;
       const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
       const result=await withTimeout(
