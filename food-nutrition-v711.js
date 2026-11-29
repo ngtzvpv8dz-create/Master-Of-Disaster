@@ -65,6 +65,11 @@
   // Source: Bundeslebensmittelschlüssel 4.0 (Max Rubner-Institut, CC BY 4.0)
   // and labelled generic comparisons for ingredients not covered by exact stock.
   const GENERAL_REFERENCE_BY_KEY={
+    "italienischerhartkäse":{"kcal":398,"protein":33,"fat":29,"carbs":0,"unit":"g","source":"Grana Padano, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/marca-italia-grana-padano-gerieben-125g/8278921","planOnly":true},
+    "frühstücksspeck":{"kcal":344,"protein":13,"fat":32,"carbs":1,"unit":"g","source":"REWE Bio Bacon, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/rewe-bio-bacon-100g/7606570","planOnly":true},
+    "bratwurstklein":{"kcal":349,"protein":14.2,"fat":32,"carbs":1,"unit":"g","source":"Nürnberger Rostbratwurst, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/nuernberger-rostbratwurst-200g/5281865","planOnly":true},
+    "bakedbeans":{"kcal":81,"protein":4.8,"fat":0.4,"carbs":15.5,"unit":"g","source":"Heinz Beanz, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/heinz-beanz-gebackene-bohnen-415g/7563914","planOnly":true},
+    "käsefettreduziert":{"kcal":261,"protein":28,"fat":16,"carbs":0,"unit":"g","source":"Dokumentierter Käseaufschnitt leicht, Planreferenz bis Einkauf","url":"project-product-catalog","planOnly":true},
     "griechischerjoghurt":{kcal:58,protein:6,fat:2,carbs:4,unit:"g",source:"Vorhandenes Nutzeretikett 28.10.2026, griechischer Joghurt 2 % Fett; vereinbarte Planvariante",url:"project-product-catalog",planOnly:true},
     "orange":{kcal:49,protein:1,fat:0.2,carbs:8.85,unit:"g",pieceWeight:180,source:"BLS F603100 Orange roh; Planstück ca. 180 g brutto (USDA 131 g essbarer Anteil, 27 % Schalenverlust); tatsächliches Bruttogewicht beim Einkauf",url:"https://blsdb.de",planOnly:true},
     "mandutk":{kcal:169,protein:10.4,fat:4.6,carbs:18,unit:"g",source:"KO & CO Gemüse-Mandu 420 g, Vergleichsprodukt für Planung; keine Zuordnung zu Gyoza oder konkreter Charge",url:"https://www.rewe.de/shop/p/ko-co-korean-dumplings-gemuese-mandu-420g/9995417",planOnly:true},
