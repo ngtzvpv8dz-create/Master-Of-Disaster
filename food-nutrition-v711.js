@@ -592,6 +592,23 @@
     return null;
   }
 
+  function purchasedLaterBreadPlan(item,data){
+    if(!data?.isPlanningForecast||data.historicalCalculation||unitText(item?.unit)!=='scheibe'||key(itemName(item))!=='vollkornbrot'||item?.prepared_nutrition_per_100||item?.allocation_override?.length)return null;
+    const quantity=number(item.quantity);
+    if(!Number.isInteger(quantity)||quantity<=0)return null;
+    // Do not replace existing physical slices with an estimate.
+    const physical=(data.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&(/brot|toast/i.test(String(row.name||''))||/brot|toast/i.test(String(row.family_name||''))));
+    if(physical)return null;
+    const named=breadStockFor(item,data);
+    const product=named?(data.products||[]).find(p=>p.active!==false&&String(p.inventory_id)===String(named.id)):null;
+    const count=number(product?.product_data?.latest_package_slice_count_declared)||number(product?.product_data?.bread_slices_per_package);
+    const mass=number(product?.package_quantity);
+    const actual=product&&count>0&&mass>0&&unitText(product.package_unit)==='g'?nutritionOf(product):null;
+    const ref=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
+    const profile=actual&&[actual.kcal,actual.protein,actual.fat,actual.carbs].every(v=>v!==null)?actual:ref;
+    const grams=profile===actual?quantity*mass/count:quantity*ref.pieceWeight;
+    return {complete:true,kcal:profile.kcal*grams/100,protein:profile.protein*grams/100,fat:profile.fat*grams/100,carbs:profile.carbs*grams/100,estimated:true,missing:[]};
+  }
   function numberedBreadPlan(item,data){
     const stock=breadStockFor(item,data);
     if(!stock)return null;
@@ -1251,7 +1268,7 @@
         kcal+=confirmed.kcal;protein+=confirmed.protein;addMacro(confirmed,1);
         continue;
       }
-      const bread=historical?null:numberedBreadPlan(item,data);
+      const bread=historical?null:(numberedBreadPlan(item,data)||purchasedLaterBreadPlan(item,data));
       if(bread){
         if(!bread.complete){missing.push(...bread.missing);continue;}
         kcal+=bread.kcal;protein+=bread.protein;addMacro(bread,1);
@@ -1372,7 +1389,7 @@
         return {...entry,reason:'Fett- oder Kohlenhydratwerte der zugewiesenen Packung fehlen.'};
       return null;
     }
-    const bread=numberedBreadPlan(item,data);
+    const bread=numberedBreadPlan(item,data)||purchasedLaterBreadPlan(item,data);
     if(bread){
       if(!bread.complete)return {...entry,awaitingPurchase:bread.awaitingPurchase===true,provisional:bread.awaitingPurchase===true,reason:bread.missing.join(', ')};
       if(bread.estimated)return {...entry,awaitingPurchase:true,provisional:true,reason:'Planwert für noch nicht gekaufte Brotscheiben; bei Einkauf die tatsächlichen Einzelgewichte übernehmen.'};
