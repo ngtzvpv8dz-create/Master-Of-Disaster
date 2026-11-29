@@ -85,6 +85,12 @@
     "tomatenmark":{kcal:96,protein:4.8,fat:1,carbs:14.5,unit:"g",source:"EDEKA Bio Tomatenmark zweifach konzentriert, vorläufige Referenz bis die tatsächliche Packung erfasst ist",url:"https://www.edeka.de/sortiment/4311501446232/"},
     "buchweizenmehl":{kcal:354,protein:12.52,fat:3.12,carbs:65.08,unit:"g",source:"BLS C424000 Buchweizenmehl roh",url:"https://blsdb.de/food?foodId=38473"},
     "tkerbsen":{kcal:78,protein:5.15,fat:0.27,carbs:10,unit:"g",source:"USDA 170017 grüne TK-Erbsen gegart als Näherung",url:"https://fdc.nal.usda.gov/food-details/170017/nutrients"},
+    "italienischerhartkäse":{"kcal":398,"protein":33,"fat":29,"carbs":0,"unit":"g","source":"Grana Padano, Vergleichsprodukt REWE; nur Planwert bis konkretes Produkt feststeht","url":"https://www.rewe.de/shop/p/grana-padano-italienischer-hartkaese/7000982","planOnly":true},
+    "kochschinken":{"kcal":113,"protein":19,"fat":3.5,"carbs":1,"unit":"g","source":"REWE Bio Kochschinken, Vergleichsprodukt; nur Planwert bis konkretes Produkt feststeht","url":"https://www.rewe.de/shop/p/rewe-bio-kochschinken-100g/8969847","planOnly":true},
+    "frühstücksspeck":{"kcal":323,"protein":15,"fat":29,"carbs":0.5,"unit":"g","source":"ja! Delikatess-Bacon, Vergleichsprodukt; nur Planwert bis konkretes Produkt feststeht","url":"https://www.rewe.de/shop/p/ja-delikatess-bacon-100g/961733","planOnly":true},
+    "bratwurstklein":{"kcal":256,"protein":16,"fat":21,"carbs":1,"unit":"g","source":"Schlütters Nürnberger Rostbratwürste fettreduziert, Vergleichsprodukt; nur Planwert bis konkretes Produkt feststeht","url":"https://www.rewe.de/shop/p/schluetters-echte-nuernberger-rostbratwurst-200g/6733590","planOnly":true},
+    "bakedbeans":{"kcal":81,"protein":4.8,"fat":0.4,"carbs":15.5,"unit":"g","source":"Heinz Beanz, Vergleichsprodukt; nur Planwert bis konkretes Produkt feststeht","url":"https://www.rewe.de/shop/p/heinz-beanz-gebackene-bohnen-415g/7563914","planOnly":true},
+    "käsefettreduziert":{"kcal":261,"protein":28,"fat":16,"carbs":0,"unit":"g","source":"Zuletzt belegter Käseaufschnitt leicht, Produktstamm; nur Planwert bis konkretes Produkt feststeht","url":"project-product-catalog","planOnly":true},
     "vollkornbrot":{kcal:210,protein:7.16,fat:1.01,carbs:38,unit:"g",source:"BLS B101000 Vollkornbrot, nur wenn konkrete Sorte/Einheit nicht zugeordnet werden kann",url:"https://blsdb.de/food?foodId=39581",pieceWeight:50},
     "öl":{kcal:884,protein:0,fat:100,carbs:0,unit:"g",source:"Generisches Speiseöl, 100% Fett, Gewichts- statt Volumeneinheit",url:"generic-vegetable-oil"},
     "mageresrindfleisch":{kcal:130,protein:21,fat:5,carbs:0,unit:"g",source:"Mageres Rindfleisch roh, generischer Zuschnitt",url:"generic-raw-lean-beef"},
@@ -125,7 +131,7 @@
     if(originalAlias(itemName(item))==='griechischerjoghurt'&&
        (data?.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&/^griechischer joghurt (?:2 %|9,4 %)$/.test(text(row.family_name))))return null;
     const unit=text(item.unit);
-    if(ref.unit==='g'&&!['g','kg','stück','scheibe','päckchen','packung'].includes(unit))return null;
+    if(ref.unit==='g'&&!['g','kg','stück','scheibe','scheiben','päckchen','packung'].includes(unit))return null;
     if(ref.unit==='ml'&&!['ml','l'].includes(unit))return null;
     const product={
       product_name:'Nährwertreferenz: '+itemName(item),
@@ -585,12 +591,29 @@
     return null;
   }
 
+  function purchasedLaterBreadPlan(item,data){
+    if(!data?.isPlanningForecast||data.historicalCalculation||!/^scheiben?$/.test(text(item?.unit))||key(itemName(item))!=='vollkornbrot'||item?.prepared_nutrition_per_100||item?.allocation_override?.length)return null;
+    const quantity=number(item.quantity);
+    if(!Number.isInteger(quantity)||quantity<=0)return null;
+    // Do not replace existing physical slices with an estimate.
+    const physical=(data.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&(/vollkornbrot|vital\+fit|vollkorntoast/i.test(String(row.name||''))||/^vollkornbrot$/i.test(String(row.family_name||''))));
+    if(physical)return null;
+    const named=breadStockFor(item,data);
+    const product=named?(data.products||[]).find(p=>p.active!==false&&String(p.inventory_id)===String(named.id)):null;
+    const count=number(product?.product_data?.latest_package_slice_count_declared)||number(product?.product_data?.bread_slices_per_package);
+    const mass=number(product?.package_quantity);
+    const actual=product&&count>0&&mass>0&&text(product.package_unit)==='g'?nutritionOf(product):null;
+    const ref=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
+    const profile=actual&&[actual.kcal,actual.protein,actual.fat,actual.carbs].every(v=>v!==null)?actual:ref;
+    const grams=profile===actual?quantity*mass/count:quantity*ref.pieceWeight;
+    return {complete:true,kcal:profile.kcal*grams/100,protein:profile.protein*grams/100,fat:profile.fat*grams/100,carbs:profile.carbs*grams/100,estimated:true,missing:[]};
+  }
   function numberedBreadPlan(item,data){
     const stock=breadStockFor(item,data);
-    if(!stock)return null;
+    if(!stock)return typeof purchasedLaterBreadPlan==='function'?purchasedLaterBreadPlan(item,data):null;
     const products=(data?.products||[]).filter(p=>String(p.inventory_id)===String(stock.id));
     const template=products.find(p=>p.active!==false&&Array.isArray(p.product_data?.numbered_slices));
-    if(!template)return null;
+    if(!template)return typeof purchasedLaterBreadPlan==='function'?purchasedLaterBreadPlan(item,data):null;
     const qty=number(item.quantity);
     if(!Number.isInteger(qty)||qty<0)return {complete:false,missing:[itemName(item)+' (ganze Scheiben erforderlich)']};
     const lots=(data?.lots||[]).filter(l=>String(l.inventory_id)===String(stock.id))
@@ -628,7 +651,7 @@
       left-=take;
     }
     if(left>0){
-      const declared=number(template.product_data?.latest_package_slice_count_declared)||number(template.product_data?.bread_slices_per_package);
+      const declared=number(template.product_data?.latest_package_slice_count_declared)||number(template.product_data?.bread_slices_per_package)||number(template.product_data?.pieces_per_pack);
       const pack=number(template.package_quantity);
       if(!(declared>0&&pack>0&&text(template.package_unit)==='g')||!add(template,left*pack/declared))
         return {complete:false,awaitingPurchase:true,missing:[itemName(item)+' (neue Packung noch nicht gewogen)']};
@@ -852,7 +875,7 @@
     if(values.length)return qty*values[0];
 
     const note=String(source?.stock?.note||'');
-    const unitPattern=unit==='zehe'?'zehe(?:n)?':unit==='scheibe'?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
+    const unitPattern=unit==='zehe'?'zehe(?:n)?':/^scheiben?$/.test(unit)?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
     if(unitPattern){
       const match=note.match(new RegExp('([0-9]+(?:[.,][0-9]+)?)\\s*g\\s+pro\\s+'+unitPattern,'i'));
       if(match){
@@ -1187,7 +1210,7 @@
     }else if(unit==='stück'&&name==='birne'){
       // User's recorded whole pear weights, latest 267g on 21.11.
       grams=q*267;profile={kcal:58,protein:.3,fat:.29,carbs:13.16};
-    }else if(unit==='scheibe'&&name==='vollkornbrot'){
+    }else if(/^scheiben?$/.test(unit)&&name==='vollkornbrot'){
       // Existing BLS B101000 50g planning slice, not a physical Harry slice.
       grams=q*50;profile=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
     }else return null;
@@ -1284,7 +1307,7 @@
           stock.is_active!==false&&number(stock.quantity)>0&&
           familyMatch(itemName(item),stock.family_name));
         const unit=text(item.unit);
-        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&unit==='scheibe')&&key(itemName(item))!=='hokkaidokürbis')){
+        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&/^scheiben?$/.test(unit))&&key(itemName(item))!=='hokkaidokürbis')){
           missing.push(...(familyNutrition.missing||[itemName(item)]));continue;
         }
       }
@@ -1432,7 +1455,7 @@
         stock.is_active!==false&&number(stock.quantity)>0&&
         familyMatch(name,stock.family_name));
       const fallbackForUnlabeledProduce=key(name)==='hokkaidokürbis';
-      const specialBread=key(name)==='vollkornbrot'&&text(item.unit)==='scheibe';
+      const specialBread=key(name)==='vollkornbrot'&&/^scheiben?$/.test(text(item.unit));
       if(ref&&(!hasPhysicalStock||specialBread||fallbackForUnlabeledProduce)&&basisAmount(item,ref)!==null){
         // A documented public approximation is not a *missing* label:
         // show ca./Referenzwerte in the calculator, not a false emergency alert.
