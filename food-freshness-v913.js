@@ -41,7 +41,8 @@
     const purchased=iso(purchaseDate),open=iso(openedOn),bestBefore=iso(mhd);
     const constraints=[];
     // Wednesday evening: next three days (Thu-Sat); Saturday: Sat-Mon.
-    if(purchased&&['fruit','vegetable'].includes(kind))constraints.push(shift(purchased,new Date(purchased+'T12:00:00Z').getUTCDay()===3?3:2));
+    if(purchased&&kind==='fruit')constraints.push(shift(purchased,new Date(purchased+'T12:00:00Z').getUTCDay()===3?3:2));
+    if(purchased&&kind==='vegetable')constraints.push(shift(purchased,7));
     if(purchased&&kind==='dairy')constraints.push(shift(purchased,7));
     if(purchased&&kind==='bread')constraints.push(shift(purchased,14));
     if(purchased&&kind==='meat')constraints.push(shift(purchased,2));
