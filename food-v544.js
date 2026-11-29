@@ -435,8 +435,8 @@
     const explicit=linked.map(p=>Number(p.product_data?.fresh_use_within_days))
       .find(n=>Number.isInteger(n)&&n>0&&n<=14);
     const kind=window.ModFoodFreshnessV913?.classify?.({name:need?.label||stock?.name||''});
-    // Kauftag plus zwei Tage; ältere Produkthinweise dürfen dies nicht verlängern.
-    if(['fruit','vegetable'].includes(kind))return Math.min(2,explicit||2);
+    if(kind==='fruit')return Math.min(2,explicit||2);
+    if(kind==='vegetable')return Math.min(7,explicit||7);
     if(kind==='shelf_milk')return null;
     if(explicit)return explicit;
     if(kind==='dairy')return 7;
@@ -3543,7 +3543,8 @@
         const product=(data.products||[]).find(p=>p.id===lot.product_id);
         const declared=Number(product?.product_data?.fresh_use_within_days);
         const end=policy.deadline(bought,kind,{mhd:lot.best_before_date,openedOn:lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at});
-        const plannedUntil=Number.isInteger(declared)&&declared>0&&declared<2?[end,plusDays(bought,declared)].sort()[0]:end;
+        const maximum=kind==='vegetable'?7:2;
+        const plannedUntil=Number.isInteger(declared)&&declared>0&&declared<maximum?[end,plusDays(bought,declared)].sort()[0]:end;
         if(!plannedUntil)continue;
         // The planning deadline is not a disposal instruction: older physical stock remains
         // visible, but cannot suppress a purchase for a meal outside the confirmed fresh-use window.
