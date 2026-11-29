@@ -1002,7 +1002,7 @@
         lotId:String(entry.lot.id||''),
         // 'previously frozen and already thawed' is not a new thaw task.
         frozen:entry.frozen,
-        indivisible:entry.frozen&&!entry.thaw});
+        indivisible:entry.frozen&&!entry.thaw&&familyFrozenFirstFor(stock)});
     }
 
     let skip=Math.max(0,Number(consumedBefore)||0);
@@ -1142,23 +1142,14 @@
       const baseAvailable=Number(entry.info.available)||0;
       const consumedBefore=Math.max(0,baseAvailable-available);
       const parts=familyAllocationStockParts(entry.stock,unit,take,consumedBefore);
-      if(parts.length){
-        parts.forEach(part=>allocations.push({
-          inventoryId:String(entry.stock.id),
-          label:part.label,
-          quantity:part.quantity,
-          unit:item?.unit||unit,
-          frozen:part.frozen===true,
-          lotId:part.lotId||null
-        }));
-      }else{
-        allocations.push({
-          inventoryId:String(entry.stock.id),
-          label:familyAllocationProductLabel(entry.stock),
-          quantity:take,
-          unit:item?.unit||unit
-        });
-      }
+      parts.forEach(part=>allocations.push({
+        inventoryId:String(entry.stock.id),
+        label:part.label,
+        quantity:part.quantity,
+        unit:item?.unit||unit,
+        frozen:part.frozen===true,
+        lotId:part.lotId||null
+      }));
       remaining-=parts.reduce((sum,part)=>sum+(Number(part.quantity)||0),0);
     }
     return allocations.length?{allocations,remaining:Math.max(0,remaining)}:null;
@@ -1264,9 +1255,18 @@
       const quantity=Math.max(0,Number(part?.quantity)||0);
       const unit=String(part?.unit||item?.unit||stock?.unit||'').trim();
       if(!inventoryId||quantity<=0)return null;
-      const label=String(part?.label||'').trim()||(stock?familyAllocationProductLabel(stock):'Vorratsquelle '+(index+1));
-      const frozen=part?.frozen===true||(stock&&familyRowMode(stock)==='frozen');
-      return {inventoryId,label,quantity,unit,frozen,manual:true};
+      const lotId=String(part?.lot_id||'').trim()||null;
+      const lot=lotId?(state?.lots||[]).find(row=>String(row.id)===lotId&&String(row.inventory_id)===inventoryId):null;
+      const productId=String(part?.product_id||lot?.product_id||'').trim()||null;
+      const product=(state?.products||[]).find(row=>String(row.id)===productId)||null;
+      const fallback=stock?familyAllocationProductLabel(stock):'Vorratsquelle '+(index+1);
+      const frozen=lot?frozenStorageLocation(lot.storage_location):part?.frozen===true||(stock&&familyRowMode(stock)==='frozen');
+      const savedLabel=String(part?.label||'').trim();
+      const date=lot?.purchased_on?fmtDate(String(lot.purchased_on).slice(0,10)):'unbekannt';
+      const label=lot
+        ?familyAllocationProductText(product,stock)+' · '+(frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit)
+        :savedLabel||fallback;
+      return {inventoryId,label,quantity,unit,frozen,lotId,productId,manual:true};
     }).filter(Boolean);
     if(!allocations.length)return null;
     return {allocations,remaining:0,manual:true};
@@ -4601,13 +4601,15 @@
     const normalize=value=>(Array.isArray(value)?value:[])
       .map(part=>({
         inventory_id:String(part?.inventory_id||''),
+        lot_id:String(part?.lot_id||''),
+        product_id:String(part?.product_id||''),
         quantity:Number(part?.quantity)||0,
         unit:String(part?.unit||''),
         label:String(part?.label||''),
         frozen:part?.frozen===true
       }))
       .filter(part=>part.inventory_id&&part.quantity>0)
-      .sort((a,b)=>a.inventory_id.localeCompare(b.inventory_id)||a.quantity-b.quantity);
+      .sort((a,b)=>a.inventory_id.localeCompare(b.inventory_id)||a.lot_id.localeCompare(b.lot_id)||a.product_id.localeCompare(b.product_id)||a.quantity-b.quantity);
     return JSON.stringify(normalize(left))===JSON.stringify(normalize(right));
   };
 
@@ -4619,6 +4621,8 @@
 
     const normalized=(allocations||[]).map(part=>({
       inventory_id:String(part?.inventory_id||'').trim(),
+      ...(part?.lot_id?{lot_id:String(part.lot_id)}:{}),
+      ...(part?.product_id?{product_id:String(part.product_id)}:{}),
       quantity:Math.round((Number(part?.quantity)||0)*1000)/1000,
       unit:String(part?.unit||ingredient?.unit||'').trim(),
       label:String(part?.label||'').trim(),
@@ -4639,6 +4643,19 @@
       }
     }
 
+    // A concrete source must keep its physical identity across quantity edits.
+    const byLot=new Map();
+    for(const part of normalized){
+      if(!part.lot_id)continue;
+      if(!sourceIsReal('lots'))throw new Error('Chargen sind nicht sicher geladen. Bitte FOOD neu öffnen.');
+      const lot=(state?.lots||[]).find(row=>String(row.id)===part.lot_id&&String(row.inventory_id)===part.inventory_id);
+      const stock=(state?.inventory||[]).find(row=>String(row.id)===part.inventory_id);
+      if(!lot||!stock||(part.product_id&&String(lot.product_id)!==part.product_id))throw new Error('Die konkrete Charge ist nicht mehr verfügbar.');
+      if(lot.product_id)part.product_id=String(lot.product_id);
+      const assigned=(byLot.get(part.lot_id)||0)+part.quantity;
+      byLot.set(part.lot_id,assigned);
+      if(assigned>familyAllocationLotQuantity(lot,stock,part.unit)+.0001)throw new Error('Nicht genug in der konkreten Charge vorhanden: '+part.label);
+    }
     const total=Math.round(normalized.reduce((sum,part)=>sum+part.quantity,0)*1000)/1000;
     const proposed=(meal.ingredients||[]).map(row=>String(row.id)===String(ingredient.id)
       ?{...row,quantity:total,allocation_override:normalized}:row);
@@ -4835,6 +4852,8 @@
 
       const allocations=parts.map((part,partIndex)=>({
         inventory_id:String(part.inventoryId||''),
+        ...(part.lotId?{lot_id:String(part.lotId)}:{}),
+        ...(part.productId?{product_id:String(part.productId)}:{}),
         quantity:partIndex===index?next:Number(part.quantity)||0,
         unit:String(part.unit||ingredient.unit||''),
         label:String(part.label||''),
