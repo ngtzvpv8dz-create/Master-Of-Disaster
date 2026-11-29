@@ -1630,19 +1630,38 @@
     const keys=items=>(items||[]).map(item=>ingredientName(item).toLocaleLowerCase('de-DE')+'\u0000'+String(item.unit||'').trim().toLocaleLowerCase('de-DE')).sort();
     return JSON.stringify(keys(a))===JSON.stringify(keys(b));
   }
+  function storedCookingSteps(override){
+    if(Array.isArray(override))return override.filter(step=>typeof step==='string').flatMap(step=>recipeInstructions({instructions:step}));
+    return typeof override?.text==='string'?recipeInstructions({instructions:override.text}):[];
+  }
   function mealCookingPlan(recipe,items,override){
-    const base=override&&typeof override.text==='string'&&Array.isArray(override.ingredients)
-      ?{steps:recipeInstructions({instructions:override.text}),items:override.ingredients}
+    const saved=storedCookingSteps(override);
+    // Legacy meal-specific arrays are actual authored instructions, not the
+    // recipe template. Planned entries are migrated to a composition snapshot.
+    const base=saved.length
+      ?{steps:saved,items:Array.isArray(override?.ingredients)?override.ingredients:items}
       :{steps:spiceInstructionsByTaste(recipeInstructions(recipe)),items:recipe.food_recipe_ingredients||recipe.ingredients||[]};
     const pending=!sameIngredientComposition(base.items,items);
     return {pending,steps:pending?[]:recipeInstructionAmounts(base.steps,base.items,items),draft:pending?base.steps:recipeInstructionAmounts(base.steps,base.items,items)};
+  }
+  function standaloneCookingMarkup(meal){
+    const saved=storedCookingSteps(meal.cooking_instructions_override);
+    const snapshot=meal.cooking_instructions_override?.ingredients;
+    const items=meal.ingredients||[];
+    const pending=normalizedStatus(meal.status)==='planned'&&Array.isArray(snapshot)&&!sameIngredientComposition(snapshot,items);
+    const steps=Array.isArray(snapshot)?recipeInstructionAmounts(saved,snapshot,items):saved;
+    if(!steps.length&&!pending)return '';
+    return '<div class="food-recipe-detail-block-v572"><strong>Zubereitung</strong>'+
+      (pending?'<p role="status">Zubereitung für die geänderten Zutaten noch anpassen.</p>':
+        '<ol>'+canonicalInstructionText(steps,items).map(step=>'<li>'+esc(step)+'</li>').join('')+'</ol>')+'</div>';
   }
   function recipePresentation(recipe,expanded,itemsOverride=null,servingsOverride=null,ingredientGroups=null,allocationMap=null,preparedMeal=null,showStoredNutrition=true,prepMealId=null,cookingOverride=null){
     const items=itemsOverride||(recipe.food_recipe_ingredients||recipe.ingredients||[]);
     const servings=Math.max(1,Number(servingsOverride??recipe.servings)||1);
     const baseSteps=preparedMeal?recipeInstructions(recipe):spiceInstructionsByTaste(recipeInstructions(recipe));
     const plan=itemsOverride&&!preparedMeal?mealCookingPlan(recipe,items,cookingOverride):null;
-    const currentSteps=plan?plan.steps:(preparedMeal&&cookingOverride?.text?recipeInstructions({instructions:cookingOverride.text}):baseSteps);
+    const savedSteps=storedCookingSteps(cookingOverride);
+    const currentSteps=plan?plan.steps:(preparedMeal&&savedSteps.length?savedSteps:baseSteps);
     const instructions=canonicalInstructionText(currentSteps,items);
     // Stored recipe kcal are a historical catalog estimate. Meal cards use
     // the current ingredient quantities/products from food-nutrition-v711.js.
@@ -2261,7 +2280,7 @@
       const details=expanded
         ?'<div class="food-recipe-details-v572">'
           +(detailNote?'<p class="food-recipe-note-v572">'+esc(detailNote)+'</p>':'')
-          +originalPreparedMeta+sourceIngredients+referenceIngredients
+          +originalPreparedMeta+sourceIngredients+referenceIngredients+standaloneCookingMarkup(meal)
           +(extras.length?(status==='completed'?preparedIngredientListMarkup(meal):'<div class="food-recipe-detail-block-v572"><strong>Frisch dazu an diesem Tag</strong>'+ingredientListMarkup(extras,plannedFamilyAllocationMaps().get(String(meal.id))||null,status==='planned'?meal.id:null)+'</div>'):'')
           +(!sourceIngredients&&!referenceIngredients&&!extras.length&&!detailNote?'<p class="food-recipe-note-v572">Für diese Meal-Prep-Portion sind keine Zutatendetails gespeichert.</p>':'')
         +'</div>'
@@ -2320,6 +2339,7 @@
     const details=expanded
       ?'<div class="food-recipe-details-v572">'
         +(items.length?(status==='completed'?preparedIngredientListMarkup(meal):'<div class="food-recipe-detail-block-v572"><strong>Zutaten</strong>'+ingredientListMarkup(items,plannedFamilyAllocationMaps().get(String(meal.id))||null,status==='planned'?meal.id:null)+'</div>'):'')
+        +standaloneCookingMarkup(meal)
         +(status==='completed'?'':mealPrepStorageMarkup(meal))
         +(note?'<p class="food-recipe-note-v572">'+esc(note)+'</p>':'')
         +(!items.length&&!note&&!freezeInstruction(meal.note)?'<p class="food-recipe-note-v572">Für diese Mahlzeit sind keine weiteren Details hinterlegt.</p>':'')
