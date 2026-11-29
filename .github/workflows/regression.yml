@@ -70,6 +70,7 @@ jobs:
           node tests/dingsi-lab-icons-pastel-used-v47.test.cjs || failed=1
           node --check food-nutrition-v711.js
           node --test tests/food-observer-performance-v891.test.cjs || failed=1
+          node --test tests/food-meal-calorie-consistency-20261129.test.cjs || failed=1
           node --test tests/food-recipe-macro-nutrition-v843.test.cjs || failed=1
           node --test tests/food-confirmed-provenance-20261112.test.cjs || failed=1
           node --test tests/food-ingredient-reference-fallback-v844.test.cjs || failed=1
