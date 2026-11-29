@@ -65,6 +65,12 @@
   // Source: Bundeslebensmittelschlüssel 4.0 (Max Rubner-Institut, CC BY 4.0)
   // and labelled generic comparisons for ingredients not covered by exact stock.
   const GENERAL_REFERENCE_BY_KEY={
+    "kochschinken":{kcal:104,protein:20.2,fat:2.1,carbs:1,unit:"g",source:"Kochhinterschinken, Vergleichsprodukt bis Einkauf",url:"https://www.rewe.de/shop/p/kochhinterschinken/1039210",planOnly:true},
+    "italienischerhartkäse":{"kcal":398,"protein":33,"fat":29,"carbs":0,"unit":"g","source":"Grana Padano, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/marca-italia-grana-padano-gerieben-125g/8278921","planOnly":true},
+    "frühstücksspeck":{"kcal":344,"protein":13,"fat":32,"carbs":1,"unit":"g","source":"REWE Bio Bacon, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/rewe-bio-bacon-100g/7606570","planOnly":true},
+    "bratwurstklein":{"kcal":349,"protein":14.2,"fat":32,"carbs":1,"unit":"g","source":"Nürnberger Rostbratwurst, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/nuernberger-rostbratwurst-200g/5281865","planOnly":true},
+    "bakedbeans":{"kcal":81,"protein":4.8,"fat":0.4,"carbs":15.5,"unit":"g","source":"Heinz Beanz, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/heinz-beanz-gebackene-bohnen-415g/7563914","planOnly":true},
+    "käsefettreduziert":{"kcal":261,"protein":28,"fat":16,"carbs":0,"unit":"g","source":"Dokumentierter Käseaufschnitt leicht, Planreferenz bis Einkauf","url":"project-product-catalog","planOnly":true},
     "griechischerjoghurt":{kcal:58,protein:6,fat:2,carbs:4,unit:"g",source:"Vorhandenes Nutzeretikett 28.10.2026, griechischer Joghurt 2 % Fett; vereinbarte Planvariante",url:"project-product-catalog",planOnly:true},
     "orange":{kcal:49,protein:1,fat:0.2,carbs:8.85,unit:"g",pieceWeight:180,source:"BLS F603100 Orange roh; Planstück ca. 180 g brutto (USDA 131 g essbarer Anteil, 27 % Schalenverlust); tatsächliches Bruttogewicht beim Einkauf",url:"https://blsdb.de",planOnly:true},
     "mandutk":{kcal:169,protein:10.4,fat:4.6,carbs:18,unit:"g",source:"KO & CO Gemüse-Mandu 420 g, Vergleichsprodukt für Planung; keine Zuordnung zu Gyoza oder konkreter Charge",url:"https://www.rewe.de/shop/p/ko-co-korean-dumplings-gemuese-mandu-420g/9995417",planOnly:true},
@@ -125,7 +131,7 @@
     if(originalAlias(itemName(item))==='griechischerjoghurt'&&
        (data?.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&/^griechischer joghurt (?:2 %|9,4 %)$/.test(text(row.family_name))))return null;
     const unit=text(item.unit);
-    if(ref.unit==='g'&&!['g','kg','stück','scheibe','päckchen','packung'].includes(unit))return null;
+    if(ref.unit==='g'&&!['g','kg','stück','scheibe','scheiben','päckchen','packung'].includes(unit))return null;
     if(ref.unit==='ml'&&!['ml','l'].includes(unit))return null;
     const product={
       product_name:'Nährwertreferenz: '+itemName(item),
@@ -852,7 +858,7 @@
     if(values.length)return qty*values[0];
 
     const note=String(source?.stock?.note||'');
-    const unitPattern=unit==='zehe'?'zehe(?:n)?':unit==='scheibe'?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
+    const unitPattern=unit==='zehe'?'zehe(?:n)?':/^scheiben?$/.test(unit)?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
     if(unitPattern){
       const match=note.match(new RegExp('([0-9]+(?:[.,][0-9]+)?)\\s*g\\s+pro\\s+'+unitPattern,'i'));
       if(match){
@@ -1187,7 +1193,7 @@
     }else if(unit==='stück'&&name==='birne'){
       // User's recorded whole pear weights, latest 267g on 21.11.
       grams=q*267;profile={kcal:58,protein:.3,fat:.29,carbs:13.16};
-    }else if(unit==='scheibe'&&name==='vollkornbrot'){
+    }else if(/^scheiben?$/.test(unit)&&name==='vollkornbrot'){
       // Existing BLS B101000 50g planning slice, not a physical Harry slice.
       grams=q*50;profile=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
     }else return null;
@@ -1284,7 +1290,7 @@
           stock.is_active!==false&&number(stock.quantity)>0&&
           familyMatch(itemName(item),stock.family_name));
         const unit=text(item.unit);
-        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&unit==='scheibe')&&key(itemName(item))!=='hokkaidokürbis')){
+        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&/^scheiben?$/.test(unit))&&key(itemName(item))!=='hokkaidokürbis')){
           missing.push(...(familyNutrition.missing||[itemName(item)]));continue;
         }
       }
@@ -1432,7 +1438,7 @@
         stock.is_active!==false&&number(stock.quantity)>0&&
         familyMatch(name,stock.family_name));
       const fallbackForUnlabeledProduce=key(name)==='hokkaidokürbis';
-      const specialBread=key(name)==='vollkornbrot'&&text(item.unit)==='scheibe';
+      const specialBread=key(name)==='vollkornbrot'&&/^scheiben?$/.test(text(item.unit));
       if(ref&&(!hasPhysicalStock||specialBread||fallbackForUnlabeledProduce)&&basisAmount(item,ref)!==null){
         // A documented public approximation is not a *missing* label:
         // show ca./Referenzwerte in the calculator, not a false emergency alert.

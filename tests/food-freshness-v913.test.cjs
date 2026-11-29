@@ -121,7 +121,11 @@ test('shelf-stable automatic buffer is not mistaken for unused fresh food',()=>{
 
 test('Wednesday evening and Saturday produce windows; MHD may shorten',()=>{
   assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-28');
-  assert.equal(p.deadline('2026-11-25','vegetable',{mhd:'2026-12-02'}),'2026-11-28');
+  assert.equal(p.deadline('2026-11-25','vegetable',{mhd:'2026-12-02'}),'2026-12-02');
+  assert.equal(p.deadline('2026-11-28','vegetable'),'2026-12-05');
+  assert.equal(p.deadline('2026-11-28','fruit'),'2026-11-30');
+  assert.equal(p.afterDeadline('2026-11-28','vegetable','2026-12-05','dinner'),false);
+  assert.equal(p.afterDeadline('2026-11-28','vegetable','2026-12-06','dinner'),true);
   assert.equal(p.deadline('2026-11-25','fruit',{mhd:'2026-11-26'}),'2026-11-26');
   assert.equal(p.afterDeadline('2026-11-25','vegetable','2026-11-28','breakfast'),false);
   assert.equal(p.classify({name:'Glasnudeln'}),null);
