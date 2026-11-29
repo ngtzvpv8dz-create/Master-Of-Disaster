@@ -4478,11 +4478,13 @@
     // A missing product nutritional profile is handled by the existing
     // ingredient-nutrition alarm. Do not invent an extra confirmation prompt.
     if(!after?.complete)return true;
-    if(after.kcal>1800&&(before?.complete!==true||after.kcal>(before.kcal||0)+0.5)){
+    const weekday=new Date(String(after.date)+'T12:00:00Z').getUTCDay();
+    const limit=weekday===0||weekday===6?2200:1800;
+    if(after.kcal>limit&&(before?.complete!==true||after.kcal>(before.kcal||0)+0.5)){
       const date=new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Berlin'})
         .format(new Date(String(after.date)+'T12:00:00Z'));
       return confirm('Kalorienziel überschritten\n\n'+date+': '+after.kcal+
-        ' kcal geplant, '+(after.kcal-1800)+' kcal über dem Ziel von 1.800 kcal.\n\n'+
+        ' kcal geplant, '+(after.kcal-limit)+' kcal über dem Ziel von '+limit.toLocaleString('de-DE')+' kcal.\n\n'+
         'Trotzdem die tatsächlichen Mengen speichern?\n'+
         'OK = Änderung übernehmen · Abbrechen = weiter bearbeiten');
     }
@@ -4521,6 +4523,7 @@
         return {inventory_id:inventoryId,name,quantity,unit,quantity_confirmed:quantity!==null};
       });
 
+      if(!ingredients.length)throw new Error('Eine Mahlzeit benötigt mindestens eine Zutat.');
       if(!(await confirmDailyKcalChange(meal,ingredients)))return false;
       const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
       const result=await withTimeout(
