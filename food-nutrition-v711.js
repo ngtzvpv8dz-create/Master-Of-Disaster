@@ -2214,8 +2214,12 @@
       const unresolvedTargets=[];
       const globalAudit=collectNutritionAudit(data);
       const nutritionByMeal=new Map();
+      // Calculate every meal on a displayed day, even if the corresponding card
+      // is collapsed or not mounted. Do not recalculate months of unseen history.
+      const displayDates=new Set([todayIso(),...Array.from(root.querySelectorAll('[data-food-plan-day]'),group=>String(group.dataset.foodPlanDay||''))]);
+      const visibleCardIds=new Set(Array.from(root.querySelectorAll('[data-food-meal-card]'),card=>String(card.dataset.foodMealCard||'')));
       for(const meal of data.meals){
-        if(text(meal.status)==='skipped')continue;
+        if(text(meal.status)==='skipped'||(!displayDates.has(String(meal.meal_date))&&!visibleCardIds.has(String(meal.id))))continue;
         const detail=mealNutritionForDay(meal,recipeMap,mealMap,data,planState);
         nutritionByMeal.set(String(meal.id),detail);
         const {n}=detail;
