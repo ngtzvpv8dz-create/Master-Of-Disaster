@@ -2132,9 +2132,41 @@
   // V802: preview a user's proposed meal edit using the EXACT existing
   // dynamic nutrition calculator and meal-order-aware ingredient allocations.
   // This is read-only. Nothing is booked or changed in Supabase.
+  // Compute both the live total and the preview from all meals for that day,
+  // not from the subset of meal cards currently rendered in the browser.
+  function mealNutritionForDay(meal,recipeMap,mealMap,data,plan){
+    const items=withPreparedNutrition(meal.food_meal_ingredients||[],meal);
+    const context=plan.contexts.get(String(meal.id))||data;
+    const allocations=plan.allocations.get(String(meal.id))||null;
+    let n=nutritionForMeal(meal,recipeMap,mealMap,data,context,allocations);
+    const isBooked=text(meal.status)==='completed'||Boolean(meal.inventory_booked_at);
+    const issueItems=[...items];
+    if(meal.leftover_id||meal.source_meal_id){
+      const source=meal.source_meal_id?mealMap.get(String(meal.source_meal_id)):null;
+      if(source)issueItems.push(...preparedOnly(withPreparedNutrition(source.food_meal_ingredients||[],source)));
+      else if(meal.recipe_id){
+        const recipe=recipeMap.get(String(meal.recipe_id));
+        if(recipe)issueItems.push(...(recipe.food_recipe_ingredients||[]));
+      }
+    }
+    const issues=[];
+    for(const item of issueItems){
+      const allocation=allocations?.get?.(String(item.id||''))||null;
+      if(n?.complete&&(isBooked||(meal.source_meal_id&&text(mealMap.get(String(meal.source_meal_id))?.status)==='completed')))continue;
+      const problem=nutritionProblem(item,context,allocation);
+      if(problem&&!issues.some(issue=>issue.id===problem.id&&issue.name===problem.name))issues.push(problem);
+    }
+    if(!n?.complete&&!issues.length){
+      for(const reason of new Set(n?.missing||[]))issues.push({id:'',name:reason,reason:'Für diese Zutat sind die Nährwerte oder die Produktzuordnung nicht vollständig.'});
+    }
+    if(issues.some(issue=>!issue.provisional)&&n?.complete)n={complete:false,missing:issues.map(issue=>issue.name)};
+    return {n,items,context,allocations,issues};
+  }
+
   function dayCaloriesWithProposedMeal(data,mealId,proposedIngredients){
     const proposed=data.meals.map(meal=>String(meal.id)===String(mealId)
-      ?{...meal,food_meal_ingredients:proposedIngredients}
+      ?{...meal,calories_kcal_per_serving_override:null,
+        food_meal_ingredients:proposedIngredients.map((item,index)=>({...item,id:item.id||'preview-free-'+index,sort_order:item.sort_order??index+1}))}
       :meal);
     const target=proposed.find(meal=>String(meal.id)===String(mealId));
     if(!target)throw new Error('Mahlzeit für die Kalorienprüfung nicht gefunden.');
@@ -2142,31 +2174,23 @@
     const plan=plannedMealAllocationState(testData);
     const recipeMap=new Map(data.recipes.map(recipe=>[String(recipe.id),recipe]));
     const mealMap=new Map(proposed.map(meal=>[String(meal.id),meal]));
-    let total=0,complete=true;
-    const missing=[];
-    for(const meal of proposed.filter(row=>String(row.meal_date)===String(target.meal_date))){
-      const items=meal.food_meal_ingredients||[];
-      const context=plan.contexts.get(String(meal.id))||testData;
-      const allocations=plan.allocations.get(String(meal.id))||null;
-      const nutrition=nutritionForMeal(meal,recipeMap,mealMap,testData,context,allocations);
-      if(!nutrition.complete){
-        complete=false;
-        missing.push(...(nutrition.missing||[]));
-      }else{
-        const eaten=number(meal.eaten_servings);
-        total+=nutrition.kcal*(eaten!==null&&eaten>0?eaten:1);
-      }
+    const totals=new Map(),missing=[];
+    for(const meal of proposed.filter(row=>String(row.meal_date)===String(target.meal_date)&&text(row.status)!=='skipped')){
+      const {n}=mealNutritionForDay(meal,recipeMap,mealMap,testData,plan);
+      recordDailyNutrition(totals,meal,n);
+      if(!n?.complete)missing.push(...(n?.missing||[]));
     }
-    // Die Vorschau muss dieselben zusätzlichen Tageskcal wie die Live-Bilanz enthalten.
-    total+=(data.extras||[]).filter(x=>x.consumption_date===target.meal_date)
-      .reduce((sum,x)=>sum+(number(x.calories_kcal)||0),0);
-    return {complete,kcal:complete?Math.round(total):null,missing:[...new Set(missing)],date:target.meal_date};
+    addConsumedExtrasToDays(totals,(data.extras||[]).filter(x=>String(x.consumption_date)===String(target.meal_date)));
+    const day=totals.get(String(target.meal_date))||{kcal:0,unresolved:0};
+    const complete=day.unresolved===0;
+    return {complete,kcal:complete?Math.round(day.kcal):null,missing:[...new Set(missing)],date:target.meal_date};
   }
 
   async function previewMealDayCalories(mealId,proposedIngredients){
     const data=await fetchData();
     const meal=data.meals.find(row=>String(row.id)===String(mealId));
     if(!meal)throw new Error('Mahlzeit für die Kalorienkontrolle nicht gefunden.');
+    // Compare both ingredient lists without the stale manual plan override.
     const before=dayCaloriesWithProposedMeal(data,mealId,meal.food_meal_ingredients||[]);
     const after=dayCaloriesWithProposedMeal(data,mealId,proposedIngredients);
     return {before,after};
@@ -2189,6 +2213,14 @@
       const todayWarnings=[];
       const unresolvedTargets=[];
       const globalAudit=collectNutritionAudit(data);
+      const nutritionByMeal=new Map();
+      for(const meal of data.meals){
+        if(text(meal.status)==='skipped')continue;
+        const detail=mealNutritionForDay(meal,recipeMap,mealMap,data,planState);
+        nutritionByMeal.set(String(meal.id),detail);
+        const {n}=detail;
+        recordDailyNutrition(dailyTotals,meal,n);
+      }
 
       root.querySelectorAll('[data-food-recipe-card]').forEach(card=>{
         const recipe=recipeMap.get(String(card.dataset.foodRecipeCard||''));
@@ -2204,45 +2236,12 @@
         const meal=mealMap.get(String(card.dataset.foodMealCard||''));
         if(!meal)return;
         if(text(meal.status)==='skipped'){card.dataset.foodNutritionV711='skipped';return;}
-        let n=null;
-        const items=withPreparedNutrition(meal.food_meal_ingredients||[],meal);
-        const mealContext=planState.contexts.get(String(meal.id))||data;
-        const mealAllocations=planState.allocations.get(String(meal.id))||null;
-        n=nutritionForMeal(meal,recipeMap,mealMap,data,mealContext,mealAllocations);
+        const {n,items,context:mealContext,allocations:mealAllocations,issues}=nutritionByMeal.get(String(meal.id));
         allocationRows+=patchIngredientAllocations(card,items,mealContext,mealAllocations,{show:text(meal.status)!=='completed'});
-        const isBooked=text(meal.status)==='completed'||Boolean(meal.inventory_booked_at);
-        const issueItems=[...items];
-        if(meal.leftover_id||meal.source_meal_id){
-          const source=meal.source_meal_id?mealMap.get(String(meal.source_meal_id)):null;
-          if(source)issueItems.push(...preparedOnly(withPreparedNutrition(source.food_meal_ingredients||[],source)));
-          else if(meal.recipe_id){
-            const baseRecipe=recipeMap.get(String(meal.recipe_id));
-            if(baseRecipe)issueItems.push(...(baseRecipe.food_recipe_ingredients||[]));
-          }
-        }
-        const issues=[];
-        for(const item of issueItems){
-          const allocation=mealAllocations?.get?.(String(item.id||''))||null;
-          // Aktuelle Chargen sind für noch geplante Mahlzeiten maßgeblich.
-          // Abgeschlossene Mahlzeiten nie wegen späterer Einkäufe umbuchen.
-          if(n?.complete&&(isBooked||
-            (meal.source_meal_id&&text(mealMap.get(String(meal.source_meal_id))?.status)==='completed')))
-            continue;
-          const problem=nutritionProblem(item,mealContext,allocation);
-          if(problem&&!issues.some(issue=>issue.id===problem.id&&issue.name===problem.name))issues.push(problem);
-        }
-        if(!n?.complete&&!issues.length){
-          const missing=[...new Set(n?.missing||[])];
-          for(const reason of missing)issues.push({id:'',name:reason,reason:'Für diese Zutat sind die Nährwerte oder die Produktzuordnung nicht vollständig.'});
-        }
-        if(issues.some(issue=>!issue.provisional)&&n?.complete){
-          n={complete:false,missing:issues.map(issue=>issue.name)};
-        }
         patchMealNutritionProblems(card,issues);
         if(String(meal.meal_date)===todayIso()&&issues.length){
           todayWarnings.push({id:String(meal.id),title:String(meal.title||'Mahlzeit'),type:String(meal.meal_type||''),issues});
         }
-        recordDailyNutrition(dailyTotals,meal,n);
         if(String(meal.meal_date)===todayIso()&&!n?.complete)
           unresolvedTargets.push({type:'meal',id:String(meal.id),title:String(meal.title||'Mahlzeit')});
         if(patchMeta(card,n))dynamicMeals++;
