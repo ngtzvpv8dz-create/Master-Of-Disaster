@@ -20,7 +20,6 @@
     return Number.isFinite(n)?n:null;
   };
   const text=value=>String(value||'').trim().toLocaleLowerCase('de-DE').replace(/[·_]+/g,' ').replace(/\s+/g,' ');
-  const unitText=value=>text(value)==='scheiben'?'scheibe':text(value);
   const key=value=>{
     const raw=text(value).replace(/[^a-z0-9äöüß]+/g,'');
     return raw==='schwarzerpfeffer'?'pfefferschwarz':raw;
@@ -29,7 +28,7 @@
   // Unweighed kitchen seasonings are explicitly non-quantifiable.
   // Do not invent nutrients or flag missing gram values for these alone.
   // Energetically relevant pastes, sauces, oils and fresh vegetables still need measured amounts.
-  const toTasteSeasoning=item=>unitText(item?.unit)==='nach belieben'&&
+  const toTasteSeasoning=item=>text(item?.unit)==='nach belieben'&&
     (/^(salz|meersalz|steinsalz|pfeffer|chili|cayenne|paprikapulver|paprika edelsüß|paprika rosenscharf|oregano|thymian|rosmarin|basilikum|zimt|kreuzkümmel|kumin|cumin|kurkuma|garam masala|ras el hanout|sumach|za.atar|koriander gemahlen|muskat|fenchelsamen|piment|nelken|currypulver|curry|gewürzmischung|italienische kräuter|provence kräuter)(\s|$)/i.test(itemName(item))||/^(?:bunter pfeffer|chiliflocken|chilipulver|ingwer gemahlen|knoblauchgranulat|knoblauchpulver|kräuter der provence|minze|minze getrocknet|getrocknete minze|muskatnuss|petersilie|petersilie frisch|dill|safran|schnittlauch)$/i.test(itemName(item)));
 
   function nutrient(source,names){
@@ -131,8 +130,8 @@
     // yoghurt is resolved by compatible physical product profiles below.
     if(originalAlias(itemName(item))==='griechischerjoghurt'&&
        (data?.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&/^griechischer joghurt (?:2 %|9,4 %)$/.test(text(row.family_name))))return null;
-    const unit=unitText(item.unit);
-    if(ref.unit==='g'&&!['g','kg','stück','scheibe','päckchen','packung'].includes(unit))return null;
+    const unit=text(item.unit);
+    if(ref.unit==='g'&&!['g','kg','stück','scheibe','scheiben','päckchen','packung'].includes(unit))return null;
     if(ref.unit==='ml'&&!['ml','l'].includes(unit))return null;
     const product={
       product_name:'Nährwertreferenz: '+itemName(item),
@@ -303,8 +302,8 @@
   function stockAmountInBaseUnit(stock,targetUnit){
     const quantity=number(stock?.quantity);
     if(quantity===null||quantity<=0)return 0;
-    const source=unitText(stock?.unit);
-    const target=unitText(targetUnit);
+    const source=text(stock?.unit);
+    const target=text(targetUnit);
     if(source===target)return quantity;
     if(source==='kg'&&target==='g')return quantity*1000;
     if(source==='g'&&target==='kg')return quantity/1000;
@@ -333,7 +332,7 @@
   function genericFamilyAllocation(item,data){
     if(item?.explicit_stock_selection===true||window.__modFoodStockResolverV746?.explicitVariantStockName?.(item))return null;
     const name=itemName(item);
-    const unit=unitText(item?.unit);
+    const unit=text(item?.unit);
     if(item?.inventory_id){
       const pinned=(data?.inventory||[]).find(row=>String(row.id)===String(item.inventory_id));
       const family=String(pinned?.family_name||'').trim();
@@ -391,7 +390,7 @@
     // Salz und Wasser bleiben null-kcal, auch wenn ein Vorratseintrag
     // oder eine Vorratsfamilie mit genau diesem Namen existiert.
     if(ZERO_NAMES.has(text(name)))return null;
-    const unit=unitText(item?.unit);
+    const unit=text(item?.unit);
     if(!['g','kg','ml','l','stück'].includes(unit))return null;
     const pinned=item?.inventory_id
       ?(data?.inventory||[]).find(row=>String(row.id)===String(item.inventory_id))
@@ -507,8 +506,8 @@
   function quantityInStockUnit(item,stock){
     const qty=number(item?.quantity);
     if(qty===null||qty<0)return null;
-    const from=unitText(item?.unit);
-    const to=unitText(stock?.unit);
+    const from=text(item?.unit);
+    const to=text(stock?.unit);
     if(from===to)return qty;
     if(from==='kg'&&to==='g')return qty*1000;
     if(from==='g'&&to==='kg')return qty/1000;
@@ -581,9 +580,9 @@
   // A future replacement pack may use its declared pack mass/count only as
   // a planning estimate; actual existing slices always use the lot weights.
   function breadStockFor(item,data){
-    if(!/^scheiben?$/.test(unitText(item?.unit)))return null;
+    if(!/^scheiben?$/.test(text(item?.unit)))return null;
     const name=itemName(item),label=String(item?.label||'');
-    const stocks=(data?.inventory||[]).filter(s=>s.is_active!==false&&/^scheiben?$/.test(unitText(s.unit)));
+    const stocks=(data?.inventory||[]).filter(s=>s.is_active!==false&&/^scheiben?$/.test(text(s.unit)));
     const pinned=item?.inventory_id?stocks.find(s=>String(s.id)===String(item.inventory_id)):null;
     if(pinned)return pinned;
     if(item?.explicit_stock_selection===true)return null;
@@ -593,17 +592,17 @@
   }
 
   function purchasedLaterBreadPlan(item,data){
-    if(!data?.isPlanningForecast||data.historicalCalculation||unitText(item?.unit)!=='scheibe'||key(itemName(item))!=='vollkornbrot'||item?.prepared_nutrition_per_100||item?.allocation_override?.length)return null;
+    if(!data?.isPlanningForecast||data.historicalCalculation||!/^scheiben?$/.test(text(item?.unit))||key(itemName(item))!=='vollkornbrot'||item?.prepared_nutrition_per_100||item?.allocation_override?.length)return null;
     const quantity=number(item.quantity);
     if(!Number.isInteger(quantity)||quantity<=0)return null;
     // Do not replace existing physical slices with an estimate.
-    const physical=(data.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&(/brot|toast/i.test(String(row.name||''))||/brot|toast/i.test(String(row.family_name||''))));
+    const physical=(data.inventory||[]).some(row=>row.is_active!==false&&number(row.quantity)>0&&(/vollkornbrot|vital\+fit|vollkorntoast/i.test(String(row.name||''))||/^vollkornbrot$/i.test(String(row.family_name||''))));
     if(physical)return null;
     const named=breadStockFor(item,data);
     const product=named?(data.products||[]).find(p=>p.active!==false&&String(p.inventory_id)===String(named.id)):null;
     const count=number(product?.product_data?.latest_package_slice_count_declared)||number(product?.product_data?.bread_slices_per_package);
     const mass=number(product?.package_quantity);
-    const actual=product&&count>0&&mass>0&&unitText(product.package_unit)==='g'?nutritionOf(product):null;
+    const actual=product&&count>0&&mass>0&&text(product.package_unit)==='g'?nutritionOf(product):null;
     const ref=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
     const profile=actual&&[actual.kcal,actual.protein,actual.fat,actual.carbs].every(v=>v!==null)?actual:ref;
     const grams=profile===actual?quantity*mass/count:quantity*ref.pieceWeight;
@@ -611,10 +610,10 @@
   }
   function numberedBreadPlan(item,data){
     const stock=breadStockFor(item,data);
-    if(!stock)return null;
+    if(!stock)return typeof purchasedLaterBreadPlan==='function'?purchasedLaterBreadPlan(item,data):null;
     const products=(data?.products||[]).filter(p=>String(p.inventory_id)===String(stock.id));
     const template=products.find(p=>p.active!==false&&Array.isArray(p.product_data?.numbered_slices));
-    if(!template)return null;
+    if(!template)return typeof purchasedLaterBreadPlan==='function'?purchasedLaterBreadPlan(item,data):null;
     const qty=number(item.quantity);
     if(!Number.isInteger(qty)||qty<0)return {complete:false,missing:[itemName(item)+' (ganze Scheiben erforderlich)']};
     const lots=(data?.lots||[]).filter(l=>String(l.inventory_id)===String(stock.id))
@@ -654,7 +653,7 @@
     if(left>0){
       const declared=number(template.product_data?.latest_package_slice_count_declared)||number(template.product_data?.bread_slices_per_package)||number(template.product_data?.pieces_per_pack);
       const pack=number(template.package_quantity);
-      if(!(declared>0&&pack>0&&unitText(template.package_unit)==='g')||!add(template,left*pack/declared))
+      if(!(declared>0&&pack>0&&text(template.package_unit)==='g')||!add(template,left*pack/declared))
         return {complete:false,awaitingPurchase:true,missing:[itemName(item)+' (neue Packung noch nicht gewogen)']};
       estimated=true;
     }
@@ -803,7 +802,7 @@
   function basisAmount(item,source){
     const qty=number(item?.quantity);
     if(qty===null||qty<0)return null;
-    const unit=unitText(item?.unit);
+    const unit=text(item?.unit);
     // A prepared dressing profile includes added oil. Never treat dry grams
     // as prepared millilitres, nor assume an unmarked sachet is prepared.
     if(text(source?.product?.nutrition_per_100?.basis)==='per 100 ml prepared with oil'){
@@ -858,8 +857,8 @@
         if(measured!==null&&measured>0)return qty*measured;
       }
     }
-    const packageUnit=unitText(product.package_unit);
-    const servingUnit=unitText(product.serving_unit);
+    const packageUnit=text(product.package_unit);
+    const servingUnit=text(product.serving_unit);
     const values=[
       unit==='stück'?productData.edible_weight_per_piece_g:null,
       unit==='stück'?productData.edible_weight_per_piece_estimated_g:null,
@@ -876,7 +875,7 @@
     if(values.length)return qty*values[0];
 
     const note=String(source?.stock?.note||'');
-    const unitPattern=unit==='zehe'?'zehe(?:n)?':unit==='scheibe'?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
+    const unitPattern=unit==='zehe'?'zehe(?:n)?':/^scheiben?$/.test(unit)?'scheibe(?:n)?':unit==='stück'?'stück':unit==='päckchen'?'päckchen':unit==='packung'?'packung(?:en)?':null;
     if(unitPattern){
       const match=note.match(new RegExp('([0-9]+(?:[.,][0-9]+)?)\\s*g\\s+pro\\s+'+unitPattern,'i'));
       if(match){
@@ -914,7 +913,7 @@
     return /(?:paprika|banane|gurke|zucchini|möhre|möhren|karotte|aubergine|zwiebel|kiwi|apfel|äpfel|birne|avocado|mango|orange|zitrone|limette|melone|kürbis|radieschen|tomate|kartoffel)/.test(label);
   }
   function purchaseGrossWeightForPart(part,lot,item,stock){
-    if(!wholeProduceGrossPolicy(item,stock)||unitText(part?.unit||item?.unit)!=='stück')return null;
+    if(!wholeProduceGrossPolicy(item,stock)||text(part?.unit||item?.unit)!=='stück')return null;
     const count=number(part?.quantity);
     if(count===null||count<=0)return null;
     const gross=number(part?.gross_weight_g);
@@ -938,7 +937,7 @@
     return previous!==null&&previous>0?previous*count:null;
   }
   function unambiguousCurrentStockGross(item,stock,data,count){
-    if(!wholeProduceGrossPolicy(item,stock)||unitText(item?.unit)!=='stück')return null;
+    if(!wholeProduceGrossPolicy(item,stock)||text(item?.unit)!=='stück')return null;
     const total=number(stock?.quantity);
     if(total===null||total<=0||count!==total)return null;
     const live=(data?.lots||[]).filter(lot=>String(lot.inventory_id||'')===String(stock?.id)
@@ -952,7 +951,7 @@
   // Use the user's recorded individual paprika weights and exact purchased lot
   // instead of a guessed per-piece average. Applied only to "Paprika rot".
   function measuredPaprikaNutrition(item,data){
-    if(text(itemName(item))!=='paprika rot'||unitText(item?.unit)!=='stück')return null;
+    if(text(itemName(item))!=='paprika rot'||text(item?.unit)!=='stück')return null;
     let parts=Array.isArray(item?.allocation_override)?item.allocation_override:null;
     if(!parts?.length&&item?.recipe_id){
       // Recipe previews may use the uniquely matching planned meal's verified
@@ -962,7 +961,7 @@
         .flatMap(meal=>(meal.food_meal_ingredients||[])
           .filter(row=>String(row.label||'')===String(item.label||'')
             &&text(row.name)===text(item.name)
-            &&unitText(row.unit)===unitText(item.unit)
+            &&text(row.unit)===text(item.unit)
             &&number(row.quantity)===number(item.quantity)
             &&Array.isArray(row.allocation_override)
             &&row.allocation_override.length)
@@ -980,7 +979,7 @@
       const stock=(data?.inventory||[]).find(row=>String(row.id)===String(part.inventory_id||''));
       const grams=purchaseGrossWeightForPart(part,lot,item,stock);
       const identity=String(part?.piece_id||'');
-      if(!identity||selected.has(identity)||unitText(part?.unit)!=='stück'
+      if(!identity||selected.has(identity)||text(part?.unit)!=='stück'
         ||take===null||take<=0||grams===null||grams<=0)return null;
       selected.add(identity);
       const product=lot&&(data?.products||[]).find(row=>String(row.id)===String(lot.product_id||''));
@@ -1013,7 +1012,7 @@
         return matches.length===1?matches[0]:null;
       })();
     if(!stock)return null;
-    const stockUnit=unitText(stock.unit),unit=unitText(item.unit);
+    const stockUnit=text(stock.unit),unit=text(item.unit);
     const units=['g','kg','ml','l','stück'];
     if(!units.includes(unit)||!units.includes(stockUnit))return null;
     const conversion=source=>{
@@ -1028,8 +1027,8 @@
     if(multiplier===null)return null;
     const lots=(data?.lots||[]).filter(l=>String(l.inventory_id)===String(stock.id));
     const active=lots.map(l=>{
-      const open=unitText(l.opened_remaining_unit)===stockUnit?Math.max(0,number(l.opened_remaining_quantity)||0):0;
-      const unopened=unitText(l.package_unit)===stockUnit
+      const open=text(l.opened_remaining_unit)===stockUnit?Math.max(0,number(l.opened_remaining_quantity)||0):0;
+      const unopened=text(l.package_unit)===stockUnit
         ?Math.max(0,number(l.unopened_packages)||0)*Math.max(0,number(l.package_quantity)||0):0;
       return {lot:l,amount:open+unopened,open};
     }).filter(v=>v.amount>0&&v.lot.product_id);
@@ -1071,7 +1070,7 @@
         // product_data war bislang vorhanden, wurde hier aber ignoriert.
         const each=number(product?.product_data?.edible_weight_per_piece_g)
           ||number(product?.product_data?.edible_weight_per_piece_estimated_g)
-          ||(unitText(product.serving_unit)==='g'?number(product.serving_quantity):null)
+          ||(text(product.serving_unit)==='g'?number(product.serving_quantity):null)
           ||eggEdibleWeightFromKnownSize(product);
         if(!each)return {complete:false,missing:[name+' (Stückgewicht fehlt)']};
         kcal+=n.kcal*each*taken/100;
@@ -1128,8 +1127,8 @@
     let fatKnown=true,carbsKnown=true,carbsBound=false,fatBound=false,proteinBound=false;
     for(const part of parts){
       const count=number(part.quantity);
-      const partUnit=unitText(part.unit||item.unit);
-      const recipeUnit=unitText(item.unit);
+      const partUnit=text(part.unit||item.unit);
+      const recipeUnit=text(item.unit);
       const measuredProduceGrams=recipeUnit==='g'&&partUnit==='stück'&&number(part.actual_weight_g)>0;
       if(count===null||count<=0||(partUnit!==recipeUnit&&!measuredProduceGrams))
         return invalid('gespeicherte Zutatenaufteilung');
@@ -1153,7 +1152,7 @@
       if(n.kcal===null||n.protein===null)return invalid('Kalorien oder Protein fehlen');
 
       let amount=measuredProduceGrams?number(part.actual_weight_g):null;
-      const unit=unitText(item.unit);
+      const unit=text(item.unit);
       if(unit==='stück'){
         const gross=purchaseGrossWeightForPart(part,lot,item,stock);
         if(gross!==null)amount=gross;
@@ -1196,7 +1195,7 @@
   // and historical snapshots require their actual lot weights.
   function recipePlanningPieceNutrition(item,historical=false){
     if(historical||!item?.recipe_id||item?.prepared_nutrition_per_100||item?.allocation_override?.length)return null;
-    const name=key(itemName(item)), unit=unitText(item.unit),q=number(item.quantity);
+    const name=key(itemName(item)), unit=text(item.unit),q=number(item.quantity);
     if(q===null||q<=0)return null;
     let grams,profile;
     if(unit==='stück'&&name==='paprikarot'){
@@ -1211,7 +1210,7 @@
     }else if(unit==='stück'&&name==='birne'){
       // User's recorded whole pear weights, latest 267g on 21.11.
       grams=q*267;profile={kcal:58,protein:.3,fat:.29,carbs:13.16};
-    }else if(unit==='scheibe'&&name==='vollkornbrot'){
+    }else if(/^scheiben?$/.test(unit)&&name==='vollkornbrot'){
       // Existing BLS B101000 50g planning slice, not a physical Harry slice.
       grams=q*50;profile=GENERAL_REFERENCE_BY_KEY.vollkornbrot;
     }else return null;
@@ -1268,7 +1267,7 @@
         kcal+=confirmed.kcal;protein+=confirmed.protein;addMacro(confirmed,1);
         continue;
       }
-      const bread=historical?null:(numberedBreadPlan(item,data)||purchasedLaterBreadPlan(item,data));
+      const bread=historical?null:numberedBreadPlan(item,data);
       if(bread){
         if(!bread.complete){missing.push(...bread.missing);continue;}
         kcal+=bread.kcal;protein+=bread.protein;addMacro(bread,1);
@@ -1279,7 +1278,7 @@
       // marked gross-piece planning estimate. Current physical pieces and
       // historical portions must still resolve their actual recorded weights.
       if(!historical&&!item.inventory_id&&!item.explicit_stock_selection&&
-         /^avocado(?:s)?$/i.test(itemName(item))&&unitText(item.unit)==='stück'&&
+         /^avocado(?:s)?$/i.test(itemName(item))&&text(item.unit)==='stück'&&
          (item.recipe_id||data.isPlanningForecast&&String(data.forecastDate||'')>plusDays(todayIso(),2))){
         const count=number(item.quantity);
         if(count!==null&&count>=0){
@@ -1307,8 +1306,8 @@
         const hasPhysicalStock=(data?.inventory||[]).some(stock=>
           stock.is_active!==false&&number(stock.quantity)>0&&
           familyMatch(itemName(item),stock.family_name));
-        const unit=unitText(item.unit);
-        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&unit==='scheibe')&&key(itemName(item))!=='hokkaidokürbis')){
+        const unit=text(item.unit);
+        if(!ref||(hasPhysicalStock&&!(key(itemName(item))==='vollkornbrot'&&/^scheiben?$/.test(unit))&&key(itemName(item))!=='hokkaidokürbis')){
           missing.push(...(familyNutrition.missing||[itemName(item)]));continue;
         }
       }
@@ -1328,7 +1327,7 @@
       // A factory-defined pizza portion uses the precise per-pizza figure.
       // Per-100-g values are rounded and would incorrectly yield 805 vs 804 kcal.
       const each=source.product?.product_data?.per_pizza;
-      if(unitText(item.unit)==='stück'&&each&&number(each.energy_kcal)!==null&&number(each.protein_g)!==null){
+      if(text(item.unit)==='stück'&&each&&number(each.energy_kcal)!==null&&number(each.protein_g)!==null){
         kcal+=number(each.energy_kcal)*number(item.quantity);
         protein+=number(each.protein_g)*number(item.quantity);
         addMacro({fat:nutrient(each,['fat_g']),carbs:nutrient(each,['carbohydrates_g','carbs_g'])},number(item.quantity));
@@ -1379,7 +1378,7 @@
       if(!confirmed.complete){
         const missing=confirmed.missing.join(', ');
         // Never ask for a second, cleaned/net weighing of whole produce.
-        if(wholeProduceGrossPolicy(item)&&unitText(item.unit)==='stück'
+        if(wholeProduceGrossPolicy(item)&&text(item.unit)==='stück'
            &&/Bruttogewicht aus der Einkaufswiegung fehlt|gesichertes Stückgewicht fehlt|Stückgewicht fehlt/.test(missing))
           return {...entry,missingPurchaseWeight:true,
             reason:'Nährwertprofil ist vorhanden. Bruttogewicht vom Einkauf nicht dokumentiert; keine zweite Nettowiegung beim Kochen.'};
@@ -1389,7 +1388,7 @@
         return {...entry,reason:'Fett- oder Kohlenhydratwerte der zugewiesenen Packung fehlen.'};
       return null;
     }
-    const bread=numberedBreadPlan(item,data)||purchasedLaterBreadPlan(item,data);
+    const bread=numberedBreadPlan(item,data);
     if(bread){
       if(!bread.complete)return {...entry,awaitingPurchase:bread.awaitingPurchase===true,provisional:bread.awaitingPurchase===true,reason:bread.missing.join(', ')};
       if(bread.estimated)return {...entry,awaitingPurchase:true,provisional:true,reason:'Planwert für noch nicht gekaufte Brotscheiben; bei Einkauf die tatsächlichen Einzelgewichte übernehmen.'};
@@ -1449,14 +1448,14 @@
       return null;
     }
     if(generic&&!generic.complete){
-      if(data.isPlanningForecast&&/^avocado(?:s)?$/i.test(name)&&unitText(item.unit)==='stück'&&String(data.forecastDate||'')>plusDays(todayIso(),2))
+      if(data.isPlanningForecast&&/^avocado(?:s)?$/i.test(name)&&text(item.unit)==='stück'&&String(data.forecastDate||'')>plusDays(todayIso(),2))
         return {...entry,awaitingPurchase:true,provisional:true,reason:'Für diese spätere Frischobst-Mahlzeit wird das Bruttogewicht der neuen Avocado beim Einkauf erfasst; heutige Stückgewichte nicht wiederverwenden.'};
       const ref=referenceFor(item,data);
       const hasPhysicalStock=(data?.inventory||[]).some(stock=>
         stock.is_active!==false&&number(stock.quantity)>0&&
         familyMatch(name,stock.family_name));
       const fallbackForUnlabeledProduce=key(name)==='hokkaidokürbis';
-      const specialBread=key(name)==='vollkornbrot'&&unitText(item.unit)==='scheibe';
+      const specialBread=key(name)==='vollkornbrot'&&/^scheiben?$/.test(text(item.unit));
       if(ref&&(!hasPhysicalStock||specialBread||fallbackForUnlabeledProduce)&&basisAmount(item,ref)!==null){
         // A documented public approximation is not a *missing* label:
         // show ca./Referenzwerte in the calculator, not a false emergency alert.
@@ -1773,7 +1772,7 @@
       const enrichedParts=parts?.map(part=>{
         const matched=sources.filter(source=>source?.nutrition_per_100
           &&String(source.inventory_id||'')===String(part.inventory_id||'')
-          &&unitText(source.unit)===unitText(part.unit||item.unit)
+          &&text(source.unit)===text(part.unit||item.unit)
           &&number(source.quantity)===number(part.quantity));
         return matched.length===1
           ?{...part,prepared_nutrition_per_100:matched[0].nutrition_per_100}
@@ -1782,10 +1781,10 @@
       const matches=sources.filter(source=>source?.nutrition_per_100&&
         (!item.inventory_id||String(source.inventory_id||'')===String(item.inventory_id))&&
         text(source.name)===text(itemName(item))&&
-        unitText(source.unit)===unitText(item.unit)&&
+        text(source.unit)===text(item.unit)&&
         number(source.quantity)===number(item.quantity));
       const enriched={...item,...(enrichedParts?{allocation_override:enrichedParts}:{})};
-      return matches.length===1&&['g','ml'].includes(unitText(item.unit))
+      return matches.length===1&&['g','ml'].includes(text(item.unit))
         ?{...enriched,prepared_nutrition_per_100:matches[0].nutrition_per_100}
         :enriched;
     });
