@@ -65,6 +65,7 @@
   // Source: Bundeslebensmittelschlüssel 4.0 (Max Rubner-Institut, CC BY 4.0)
   // and labelled generic comparisons for ingredients not covered by exact stock.
   const GENERAL_REFERENCE_BY_KEY={
+    "kochschinken":{kcal:104,protein:20.2,fat:2.1,carbs:1,unit:"g",source:"Kochhinterschinken, Vergleichsprodukt bis Einkauf",url:"https://www.rewe.de/shop/p/kochhinterschinken/1039210",planOnly:true},
     "italienischerhartkäse":{"kcal":398,"protein":33,"fat":29,"carbs":0,"unit":"g","source":"Grana Padano, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/marca-italia-grana-padano-gerieben-125g/8278921","planOnly":true},
     "frühstücksspeck":{"kcal":344,"protein":13,"fat":32,"carbs":1,"unit":"g","source":"REWE Bio Bacon, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/rewe-bio-bacon-100g/7606570","planOnly":true},
     "bratwurstklein":{"kcal":349,"protein":14.2,"fat":32,"carbs":1,"unit":"g","source":"Nürnberger Rostbratwurst, Vergleichsprodukt bis Einkauf","url":"https://www.rewe.de/shop/p/nuernberger-rostbratwurst-200g/5281865","planOnly":true},
