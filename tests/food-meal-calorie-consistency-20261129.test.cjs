@@ -8,7 +8,7 @@ const nutrition=read('food-nutrition-v711.js');
 const anchor='  schedule(450);\n})();';
 assert.equal(nutrition.split(anchor).length,2);
 const instrumented=nutrition.replace(anchor,
-  '  window.__modFoodNutritionV711.__test={dayCaloriesWithProposedMeal,mealNutritionForDay,recordDailyNutrition,addConsumedExtrasToDays};\n'+anchor);
+  '  window.__modFoodNutritionV711.__test={dayCaloriesWithProposedMeal,mealNutritionForDay,recordDailyNutrition,addConsumedExtrasToDays,basisAmount,nutritionForMeal};\n'+anchor);
 const win={},doc={documentElement:{},addEventListener(){}};
 new Function('window','document','MutationObserver','setTimeout','clearTimeout',instrumented)(
   win,doc,class{observe(){}},()=>0,()=>0);
@@ -84,4 +84,20 @@ test('live totals iterate data meals on displayed dates, not only mounted cards;
   const migration=read('supabase/migrations/20261129181916_food_free_meal_invalidate_calories.sql');
   assert.match(migration,/update public\.food_meals\s+set calories_kcal_per_serving_override = null,\s+updated_at = now\(\)/i);
   assert.match(migration,/v_meal\.status = 'completed' or v_meal\.inventory_booked_at is not null/);
+});
+
+test('nominal egg sizes take precedence over obsolete shell deductions',()=>{
+ const {basisAmount}=win.__modFoodNutritionV711.__test;
+ for(const [size,nom,old] of [['M',60,54],['L',70,63]]){
+  const product={product_name:'Eier',product_data:{egg_size:size,nominal_egg_weight_g:nom,edible_weight_per_piece_estimated_g:old}};
+  assert.equal(basisAmount({name:'Eier',quantity:2,unit:'Stück'},{product}),2*nom);
+ }
+});
+test('planned calculable meals ignore stale calorie overrides',()=>{
+ const {nutritionForMeal}=win.__modFoodNutritionV711.__test;
+ for(const override of [596,50]){
+  const {data,target}=fixture(override);
+  const n=nutritionForMeal(target,new Map(),new Map(),data,data,null);
+  assert.equal(n.complete,true);assert.ok(Math.abs(n.kcal-254.1)<.001);
+ }
 });
