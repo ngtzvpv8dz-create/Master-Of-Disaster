@@ -860,10 +860,10 @@
     const packageUnit=text(product.package_unit);
     const servingUnit=text(product.serving_unit);
     const values=[
+      unit==='stück'?eggEdibleWeightFromKnownSize(product):null,
       unit==='stück'?productData.edible_weight_per_piece_g:null,
       unit==='stück'?productData.edible_weight_per_piece_estimated_g:null,
       productData.piece_weight_g,
-      unit==='stück'?eggEdibleWeightFromKnownSize(product):null,
       productData.unit_weight_g,
       productData.slice_weight_g,
       (servingUnit==='g'||servingUnit==='ml')?product.serving_quantity:null,
@@ -900,7 +900,7 @@
     const marked=String(data.egg_size||'').trim().toUpperCase();
     const variantSize=String(product?.variant||'').match(/Größe\s*([ML])\b/i);
     const size=marked==='M'||marked==='L'?marked:variantSize?.[1]?.toUpperCase();
-    return size==='M'?54:size==='L'?63:null;
+    return size==='M'?60:size==='L'?70:null;
   }
 
 
@@ -1068,7 +1068,7 @@
       if(stockUnit==='stück'){
         // V830: Für Obst die vereinbarte essbare Stückmenge übernehmen.
         // product_data war bislang vorhanden, wurde hier aber ignoriert.
-        const each=number(product?.product_data?.edible_weight_per_piece_g)
+        const each=eggEdibleWeightFromKnownSize(product)||number(product?.product_data?.edible_weight_per_piece_g)
           ||number(product?.product_data?.edible_weight_per_piece_estimated_g)
           ||(text(product.serving_unit)==='g'?number(product.serving_quantity):null)
           ||eggEdibleWeightFromKnownSize(product);
@@ -1096,7 +1096,7 @@
       const p=lastProduct||[...active].sort((a,b)=>dateKey(b).localeCompare(dateKey(a)))
         .map(v=>(data.products||[]).find(p=>String(p.id)===String(v.lot.product_id)))
         .find(p=>p&&eggEdibleWeightFromKnownSize(p));
-      const each=number(p?.product_data?.edible_weight_per_piece_estimated_g)||eggEdibleWeightFromKnownSize(p);
+      const each=eggEdibleWeightFromKnownSize(p)||number(p?.product_data?.edible_weight_per_piece_estimated_g);
       const n=nutritionOf(p);
       if(each>0&&n.kcal!==null&&n.protein!==null){
         const factor=each*remaining/100;kcal+=n.kcal*factor;protein+=n.protein*factor;
@@ -1876,7 +1876,7 @@
             fat:original.fat===null?null:original.fat*portionFraction,
             carbs:original.carbs===null?null:original.carbs*portionFraction
           },extras),once);
-          return result.complete&&storedPrepKcal!==null
+          return result.complete&&text(meal.status)!=='planned'&&storedPrepKcal!==null
             ?{...result,kcal:storedPrepKcal}:result;
         }
         return original; // Surface actual missing data, never invent macros.
@@ -1908,7 +1908,7 @@
     const addition=once.length?calculate(once,meal.eaten_servings||1,context,allocations):zeroNutrition();
     const complete=combine(base,addition);
     const exact=number(meal.calories_kcal_per_serving_override);
-    if(complete.complete&&exact!==null&&exact>=0)return {...complete,kcal:exact};
+    if(complete.complete&&text(meal.status)!=='planned'&&exact!==null&&exact>=0)return {...complete,kcal:exact};
     return complete;
   }
 
