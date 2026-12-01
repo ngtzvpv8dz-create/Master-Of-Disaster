@@ -318,8 +318,9 @@
     for(const gap of gaps){
       const kind=classify(gap),buy=iso(gap.buyFrom),amount=Number(gap.missing),unit=gap.unit;
       if(!['fruit','vegetable','dairy','canned'].includes(kind)||!buy||!(amount>0)||gap.perishableUnverified)continue;
-      if(!gap.inventory_id){continue;} // unresolved generic family: no invented package
-      const matches=products.filter(p=>p.active!==false&&String(p.inventory_id)===String(gap.inventory_id));
+      const candidateIds=new Set([gap.inventory_id,...(gap.purchaseInventoryIds||[])].filter(Boolean).map(String));
+      if(!candidateIds.size){unknown.push(gap.label);continue;}
+      const matches=products.filter(p=>p.active!==false&&candidateIds.has(String(p.inventory_id)));
       const known=matches.map(product=>({product,pack:packageAmount(product,unit)})).filter(x=>x.pack>0);
       if(!known.length){unknown.push(gap.label);continue;}
       // Choose only an evidenced package size; if several sizes exist choose
@@ -327,11 +328,11 @@
       known.sort((a,b)=>a.pack-b.pack);
       const {product,pack}=known[0];
       const uses=(Array.isArray(gap.missingUses)?gap.missingUses:
-        Math.abs(Number(gap.required)-amount)<1e-8?gap.uses:
+        Math.abs(Number(gap.required)-amount)<1e-8?(gap.uses||[]):
         (gap.uses||[]).length===1?[{...gap.uses[0],quantity:amount}]:[]).filter(u=>Number(u.quantity)>0&&iso(u.date));
       if(!uses.length||Math.abs(uses.reduce((s,u)=>s+Number(u.quantity),0)-amount)>0.001){unknown.push(gap.label);continue;}
-      const key=String(gap.inventory_id)+'|'+unit+'|'+String(product.id||pack);
-      const group=groups.get(key)||{kind,product,pack,unit,subject:gap.label,inventoryId:gap.inventory_id,windows:[]};
+      const key=String(gap.inventory_id||gap.canonical||gap.label)+'|'+unit+'|'+String(product.id||pack);
+      const group=groups.get(key)||{kind,product,pack,unit,subject:gap.label,inventoryId:product.inventory_id,windows:[]};
       group.windows.push({buy,uses});groups.set(key,group);
     }
     for(const group of groups.values()){
@@ -361,6 +362,68 @@
       }
     }
     return {suggestions:result.sort((a,b)=>a.date.localeCompare(b.date)||a.subject.localeCompare(b.subject)),unknown:[...new Set(unknown)]};
+  }
+  // Project only verified physical fresh lots, using the existing canonical
+  // resolver and exact comparable units. Opening a bag does not mean cutting
+  // every individual vegetable. An actual cut date, when present, is separate.
+  function projectProduceRests({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
+    const from=iso(today)||new Date().toISOString().slice(0,10);
+    const uses=plannedUses(meals,from).sort(useOrder);
+    const horizon=uses.reduce((m,u)=>u.date>m?u.date:m,from);
+    const states=new Map(),suggestions=[],issues=[],byProduct=new Map(products.map(p=>[String(p.id),p]));
+    for(const stock of inventory){
+      const kind=classify(stock);
+      if(stock.is_active===false||!['fruit','vegetable'].includes(kind)||!(Number(stock.quantity)>0))continue;
+      const entries=[];
+      let ambiguous=false,total=0;
+      for(const lot of lots.filter(l=>String(l.inventory_id)===String(stock.id)&&(Number(l.unopened_packages)>0||Number(l.opened_remaining_quantity)>0))){
+        if(/tk|tiefkuhl|tiefkühl|gefrier|freezer|frozen/i.test(String(lot.storage_location||'')))continue;
+        const pack=quantityIn(lot.package_quantity,lot.package_unit,stock.unit);
+        const open=quantityIn(lot.opened_remaining_quantity||0,lot.opened_remaining_unit||lot.package_unit,stock.unit);
+        const count=Number(lot.unopened_packages)||0;
+        if((count>0&&!(pack>0))||open===null){ambiguous=true;continue;}
+        const amount=count*(pack||0)+open;
+        const bought=iso(lot.purchased_on),product=byProduct.get(String(lot.product_id))||{};
+        const cut=iso(lot.batch_data?.cut_on||lot.batch_data?.first_cut_at||lot.batch_data?.cut_at);
+        const calculated=deadline(bought,kind,{mhd:lot.best_before_date,item:stock,product});
+        const until=[calculated,iso(lot.batch_data?.planning_fresh_until),cut?shift(cut,2):null].filter(Boolean).sort()[0];
+        total+=amount;
+        if(!bought||!until){ambiguous=true;continue;}
+        entries.push({id:lot.id,bought,until,remaining:amount});
+      }
+      if(ambiguous||Math.abs(total-Number(stock.quantity))>0.001||!entries.length){
+        issues.push(makeIssue('produce-unknown',stock.name,'Frischebestand nicht vollständig chargengenau auswertbar. Restmenge und Zustand vor weiterer Planung prüfen.',false));
+        continue;
+      }
+      states.set(String(stock.id),{stock,kind,entries,uncertain:false});
+    }
+    for(const use of uses){
+      const r=typeof resolveStock==='function'?resolveStock(use):null;
+      const rows=r?.stock?[r.stock]:Array.isArray(r?.rows)?r.rows:[];
+      const ids=rows.length?rows.map(x=>String(x.id)):use.inventory_id?[String(use.inventory_id)]:[...states.values()].filter(s=>norm(s.stock.name)===norm(use.name)).map(s=>String(s.stock.id));
+      const possible=[...new Set(ids)].map(id=>states.get(id)).filter(Boolean);
+      let need=Number(use.quantity);
+      for(const s of possible)if(quantityIn(need,use.unit,s.stock.unit)===null||quantityIn(1,s.stock.unit,use.unit)===null)s.uncertain=true;
+      const candidates=possible.flatMap(s=>s.uncertain?[]:s.entries.map(e=>({s,e}))).sort((a,b)=>a.e.until.localeCompare(b.e.until)||a.e.bought.localeCompare(b.e.bought));
+      for(const {s,e} of candidates){
+        if(need<=1e-8)break;
+        if(e.bought>use.date||e.until<use.date||e.remaining<=0)continue;
+        const take=Math.min(e.remaining,quantityIn(need,use.unit,s.stock.unit));
+        e.remaining-=take;need=Math.max(0,need-quantityIn(take,s.stock.unit,use.unit));
+      }
+    }
+    for(const s of states.values()){
+      if(s.uncertain){issues.push(makeIssue('produce-unknown',s.stock.name,'Stück- und Grammbedarf nicht eindeutig umrechenbar; keine automatische Restzuweisung.',false));continue;}
+      for(const e of s.entries){
+        if(!(e.remaining>1e-8))continue;
+        if(e.until<from){
+          issues.push(makeIssue('produce-expired',s.stock.name,roundQty(e.remaining)+' '+s.stock.unit+' außerhalb des Planungsfensters seit '+e.until+'. Nicht ungeprüft verplanen.',false));continue;
+        }
+        const date=restTarget({kind:s.kind,bought:e.bought,availableFrom:e.bought,until:e.until,today:from,horizon});
+        if(date)suggestions.push({source:'actual-produce',inventoryId:s.stock.id,lotId:e.id,subject:s.stock.name,quantity:roundQty(e.remaining),unit:s.stock.unit,date,until:e.until});
+      }
+    }
+    return {suggestions,issues};
   }
   function planIssues({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
     const from=iso(today)||new Date().toISOString().slice(0,10);
@@ -434,6 +497,10 @@
     for(const gap of gaps)issues.push(...gapIssues(gap,data.products||[]));
     const from=iso(data.today)||new Date().toISOString().slice(0,10);
     const horizon=plannedUses(data.meals,from).reduce((max,u)=>u.date>max?u.date:max,from);
+    const physicalRests=projectProduceRests(data);
+    issues.push(...physicalRests.issues);
+    const openedRests=projectRestUsage(data).restSuggestions;
+    for(const row of [...physicalRests.suggestions,...openedRests])issues.push(makeIssue('rest-date',row.subject,roundQty(row.quantity)+' '+row.unit+' nicht anderweitig verplanter Rest → '+row.date+' (Frist '+row.until+'). Geeignete Mahlzeit einplanen; Bestand nicht vorab abbuchen.',true));
     const restForecast=projectPurchaseRests({gaps,products:data.products||[],today:from,horizon});
     for(const row of restForecast.suggestions)issues.push(makeIssue('rest-date',row.subject,roundQty(row.quantity)+' '+row.unit+' prognostizierter Packungsüberschuss → '+row.date+' zur Resteverwertung (Frist '+row.until+'). Regulärer Bedarf ist bereits berücksichtigt. Kaufgröße und Rezept vor Freigabe bestätigen.',true));
     for(const subject of restForecast.unknown)issues.push(makeIssue('rest-unknown',subject,'Packungsüberschuss nicht zuverlässig berechenbar. Kaufgröße bzw. datierten Fehlbedarf prüfen.',false));
@@ -442,5 +509,5 @@
     return [...unique.values()];
   }
   return Object.freeze({classify,deadline,purchaseAllowed,afterDeadline,gapIssues,
-    plannedUses,planIssues,stockupIssues,auditPlan,shift,openLimit,projectRestUsage,restTarget,projectPurchaseRests});
+    plannedUses,planIssues,stockupIssues,auditPlan,shift,openLimit,projectRestUsage,restTarget,projectPurchaseRests,projectProduceRests});
 });
