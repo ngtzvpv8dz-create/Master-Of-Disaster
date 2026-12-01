@@ -26,13 +26,12 @@ test('Saturday shopping after breakfast and Wednesday after snack',()=>{
   assert.equal(p.purchaseAllowed('2026-11-25','2026-11-25','dinner'),true);
 });
 
-test('Dairy expires at following Saturday breakfast or Wednesday snack',()=>{
-  assert.equal(p.deadline('2026-11-21','dairy'),'2026-11-28');
-  assert.equal(p.afterDeadline('2026-11-21','dairy','2026-11-28','breakfast'),false);
-  assert.equal(p.afterDeadline('2026-11-21','dairy','2026-11-28','lunch'),true);
-  assert.equal(p.deadline('2026-11-25','dairy'),'2026-12-02');
-  assert.equal(p.afterDeadline('2026-11-25','dairy','2026-12-02','snack'),false);
-  assert.equal(p.afterDeadline('2026-11-25','dairy','2026-12-02','dinner'),true);
+test('Closed dairy follows MHD; opening starts the separate clock (#525)',()=>{
+  assert.equal(p.deadline('2026-11-21','dairy'),null);
+  assert.equal(p.afterDeadline('2026-11-21','dairy','2026-12-01','lunch',{mhd:'2026-12-10'}),false);
+  assert.equal(p.deadline('2026-11-21','dairy',{openedOn:'2026-11-25'}),'2026-12-02');
+  assert.equal(p.deadline('2026-11-21','dairy',{openedOn:'2026-11-25',item:{name:'Feta / Hirtenkäse'}}),'2026-11-28');
+  assert.equal(p.deadline('2026-11-21','dairy',{openedOn:'2026-11-25',item:{name:'Mozzarella Light'}}),'2026-11-28');
 });
 
 test('MHD overrides week and bread ideal week has up to 14 days max',()=>{
@@ -74,7 +73,7 @@ test('MHD-limited lot audit has no phantom certainty when unknown',()=>{
       best_before_date:'2026-11-02',opened_remaining_quantity:0}]
   };
   assert(p.planIssues(data).some(i=>i.type==='lot'&&i.block));
-  assert.equal(p.planIssues({...data,lots:[{inventory_id:'q',unopened_packages:1,best_before_date:null,purchased_on:null}]}).length,0);
+  assert(p.planIssues({...data,lots:[{inventory_id:'q',unopened_packages:1,best_before_date:null,purchased_on:null}]}).some(i=>i.type==='unknown'&&i.block));
 });
 
 test('automatic reserve without proven consumption is blocked, matching consumption allowed',()=>{
@@ -120,7 +119,7 @@ test('shelf-stable automatic buffer is not mistaken for unused fresh food',()=>{
 });
 
 test('Fruit retains shopping windows, vegetables use one week; MHD may shorten',()=>{
-  assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-28');
+  assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-27');
   assert.equal(p.deadline('2026-11-25','vegetable',{mhd:'2026-12-02'}),'2026-12-02');
   assert.equal(p.deadline('2026-11-25','fruit',{mhd:'2026-11-26'}),'2026-11-26');
   assert.equal(p.afterDeadline('2026-11-25','vegetable','2026-11-28','breakfast'),false);
@@ -128,7 +127,7 @@ test('Fruit retains shopping windows, vegetables use one week; MHD may shorten',
   assert.equal(p.classify({name:'Passierte Tomaten'}),'canned');
   assert.equal(p.classify({name:'H-Milch 1,5 %'}),'shelf_milk');
   assert.equal(p.deadline('2026-11-25','shelf_milk',{mhd:'2027-02-01'}),'2027-02-01');
-  assert.equal(p.deadline('2026-11-25','shelf_milk',{openedOn:'2026-11-25'}),'2026-12-02');
+  assert.equal(p.deadline('2026-11-25','shelf_milk',{openedOn:'2026-11-25'}),'2026-12-09');
 });
 
 test('Flavoured drinks are not fresh fruit',()=>{assert.equal(p.classify({name:'HOLY Hydration Orange'}),null);});
@@ -146,4 +145,50 @@ test('actual stockup display names match original recipe identities without disa
  assert.equal(p.stockupIssues(corn,[{name:'Maismehl',date:today}],family)[0].block,true);
  assert.equal(p.stockupIssues(beef,[],family)[0].block,true);
  assert.equal(p.stockupIssues(corn,[{name:'Mais',date:'2026-11-24'}],family)[0].block,true);
+});
+
+
+test('unused dairy and opened cans are detected even when no recipe uses them',()=>{
+  const inventory=[{id:'q',name:'Skyr Natur',unit:'g',quantity:500},{id:'a',name:'Freshona Ananasstücke im eigenen Saft',unit:'g',quantity:159},{id:'m',name:'Sonnenmais Konserve',unit:'g',quantity:185}];
+  const lots=[{id:'q1',inventory_id:'q',package_quantity:500,package_unit:'g',unopened_packages:1,purchased_on:'2026-11-06',best_before_date:'2026-11-22'},
+    {id:'a1',inventory_id:'a',opened_packages:1,opened_remaining_quantity:159,opened_remaining_unit:'g',package_quantity:340,package_unit:'g'},
+    {id:'m1',inventory_id:'m',opened_packages:1,opened_remaining_quantity:185,opened_remaining_unit:'g',package_quantity:285,package_unit:'g',batch_data:{opened_on:'2026-11-25'},best_before_date:'2030-07-23'}];
+  const snapshot=JSON.stringify({inventory,lots});
+  const result=p.projectRestUsage({inventory,lots,today:'2026-12-01'});
+  assert.equal(p.classify(inventory[1]),'canned');assert.equal(p.classify(inventory[2]),'canned');
+  assert(result.issues.some(i=>i.subject==='Skyr Natur'&&i.type==='rest'&&i.block));
+  assert(result.issues.some(i=>i.subject===inventory[1].name&&i.type==='unknown'));
+  assert(result.issues.some(i=>i.subject===inventory[2].name&&i.type==='rest'&&i.message.includes('185 g')));
+  assert.equal(result.ready,false);
+  assert.equal(JSON.stringify({inventory,lots}),snapshot,'forecast cannot change physical stock');
+});
+const use=(id,date,quantity,inventory_id='c',name='Kichererbsen abgetropft')=>({meal_date:date,meal_type:'dinner',status:'planned',ingredients:[{id,inventory_id,name,quantity,unit:'g'}]});
+test('mixed open and sealed cans have distinct clocks and quantity is never counted twice',()=>{
+  const inventory=[{id:'c',name:'Kichererbsen abgetropft',unit:'g',quantity:380}];
+  const lots=[{id:'c1',inventory_id:'c',product_id:'p',unopened_packages:1,opened_packages:1,opened_remaining_quantity:115,opened_remaining_unit:'g',package_quantity:265,package_unit:'g',best_before_date:'2029-10-06',batch_data:{opened_on:'2026-11-18'}}];
+  const products=[{id:'p',product_data:{max_calendar_days_from_open_including_opening_day:3}}];
+  const result=p.projectRestUsage({today:'2026-12-01',inventory,lots,products,meals:[use('a','2026-12-01',135),use('b','2026-12-03',130),use('c','2026-12-04',10)]});
+  assert.deepEqual(result.coverage.map(r=>r.supplied),[135,130,0]);
+  assert(result.issues.some(i=>i.type==='rest'&&i.message.includes('115 g')&&i.message.includes('2026-11-20')));
+  assert(result.shortages.some(i=>i.ingredientId==='c'&&i.quantity===10));
+});
+test('sealed dairy may be opened later, but projected partial pack must be used within seven days',()=>{
+  const inventory=[{id:'q',name:'Magerquark',unit:'g',quantity:500}];
+  const lots=[{id:'q1',inventory_id:'q',unopened_packages:1,package_quantity:500,package_unit:'g',purchased_on:'2026-11-20',best_before_date:'2026-12-18'}];
+  const result=p.projectRestUsage({today:'2026-12-01',inventory,lots,meals:[use('a','2026-12-01',180,'q','Magerquark'),use('b','2026-12-10',200,'q','Magerquark')]});
+  assert.deepEqual(result.coverage.map(r=>r.supplied),[180,0]);
+  assert(result.issues.some(i=>i.type==='rest'&&i.message.includes('320 g')&&i.message.includes('2026-12-08')));
+});
+test('milk planning exception does not falsely certify food safety',()=>{
+  const inventory=[{id:'m',name:'H-Milch 1,5 %',unit:'ml',quantity:168}];
+  const lots=[{id:'m1',inventory_id:'m',opened_packages:1,opened_remaining_quantity:168,opened_remaining_unit:'ml',package_quantity:1000,package_unit:'ml',batch_data:{opened_on:'2026-11-22'},best_before_date:'2027-03-28'}];
+  const result=p.projectRestUsage({today:'2026-12-01',inventory,lots,meals:[{meal_date:'2026-12-01',meal_type:'snack',status:'planned',ingredients:[{id:'m-use',inventory_id:'m',name:'H-Milch 1,5 %',quantity:168,unit:'ml'}]}]});
+  assert.equal(result.coverage[0].supplied,168);
+  assert(result.issues.some(i=>i.type==='milk-review'&&!i.block));
+  assert(!result.issues.some(i=>i.block));
+});
+test('leftover meals do not consume the source ingredients a second time',()=>{
+ const meal=use('a','2026-12-01',100);
+ const prep={...use('b','2026-12-02',100),source_meal_id:'source'};
+ assert.equal(p.plannedUses([meal,prep],'2026-12-01').length,1);
 });
