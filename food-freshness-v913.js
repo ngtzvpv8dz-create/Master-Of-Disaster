@@ -82,6 +82,7 @@
   const makeIssue=(type,subject,message,block=false)=>({type,subject:String(subject||''),message,block});
   function gapIssues(gap,products=[]){
     const issues=[],kind=classify(gap),buy=iso(gap?.buyFrom);
+    if(gap?.perishableUnverified)issues.push(makeIssue('unknown',gap.label,'Geöffneter Bestand oder Chargenmenge noch ungeklärt. Vor zusätzlichem Kauf Zustand und Menge abgleichen.',true));
     if(!kind||!buy)return issues;
     const uses=Array.isArray(gap.uses)?gap.uses:[];
     for(const use of uses){
@@ -155,7 +156,7 @@
     const from=iso(today)||new Date().toISOString().slice(0,10);
     const uses=plannedUses(meals,from).sort(useOrder);
     const horizon=uses.reduce((m,u)=>u.date>m?u.date:m,from);
-    const issues=[],allocations=[],shortages=[],byStock=new Map(),productsById=new Map(products.map(p=>[String(p.id),p]));
+    const issues=[],allocations=[],shortages=[],coverage=[],byStock=new Map(),productsById=new Map(products.map(p=>[String(p.id),p]));
     const allStocks=new Map(inventory.filter(i=>i.is_active!==false).map(i=>[String(i.id),i]));
     const add=(type,stock,message,block=true)=>issues.push(makeIssue(type,stock.name,message,block));
     for(const stock of allStocks.values()){
@@ -228,6 +229,7 @@
         continue;
       }
       let remaining=use.quantity;
+      const uncertain=applicable.some(s=>s.invalid||s.segments.some(seg=>seg.amount>0&&!seg.known&&(!seg.end||seg.end>=use.date))||s.rows.some(row=>row.count>0&&!row.mhd&&s.kind!=='canned'));
       const take=(state,row,amount)=>{
         const inUse=quantityIn(amount,state.stock.unit,use.unit);
         if(!(inUse>0))return;
@@ -258,6 +260,7 @@
         const end=deadline(row.bought,state.kind,{openedOn:use.date,mhd:row.mhd,item:state.stock,product:row.product});
         if(row.pack-used>1e-8)state.segments.push({row,amount:row.pack-used,opened:use.date,end,known:true,actual:false});
       }
+      coverage.push({ingredientId:use.ingredientId,date:use.date,unit:use.unit,requested:use.quantity,supplied:roundQty(use.quantity-remaining),uncertain});
       if(remaining>1e-8){
         shortages.push({ingredientId:use.ingredientId,date:use.date,quantity:roundQty(remaining),unit:use.unit});
         add('lot',states[0].stock,'Am '+use.date+' fehlen nach chronologischer Chargenprüfung '+roundQty(remaining)+' '+use.unit+' aus bestätigtem Bestand. Einkauf oder Rezept und offene Chargen prüfen.');
@@ -278,7 +281,7 @@
         }
       }
     }
-    return {issues,allocations,shortages,horizon,ready:!issues.some(i=>i.block)};
+    return {issues,allocations,shortages,coverage,horizon,ready:!issues.some(i=>i.block)};
   }
   function planIssues({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
     const from=iso(today)||new Date().toISOString().slice(0,10);
