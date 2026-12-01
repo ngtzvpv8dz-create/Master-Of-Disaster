@@ -25,12 +25,16 @@ async function run(engine,label,viewport){
    const resolve=name=>r.resolve({item:{name,unit:'g'},inventoryRows:inventory}).available;
    const gaps=window.__testDerive(data);
    const later=window.__testDerive({...data,meals:[meal('2026-12-01','Mango (essbar)',170)]});
-   return {gaps,later,laterIssues:p.gapIssues(later[0],[]),old:resolve('Spinat TK'),canonical:resolve('Blattspinat, tiefgekühlt'),fresh:resolve('Blattspinat, frisch'),wed:p.deadline('2026-11-25','fruit'),sat:p.deadline('2026-11-28','fruit')};
+   const dairyInventory=[{id:'q',name:'Magerquark',quantity:500,unit:'g'}];
+   const dairyMeal=(id,date,quantity)=>({meal_date:date,meal_type:'dinner',status:'planned',ingredients:[{id,inventory_id:'q',name:'Magerquark',quantity,unit:'g'}]});
+   const dairyGaps=window.__testDerive({inventory:dairyInventory,products:[],lots:[{id:'q1',inventory_id:'q',unopened_packages:1,package_quantity:500,package_unit:'g',purchased_on:'2026-11-24',best_before_date:'2026-12-20'}],meals:[dairyMeal('q-a','2026-11-25',100),dairyMeal('q-b','2026-12-05',200)]});
+   return {dairyGaps,gaps,later,laterIssues:p.gapIssues(later[0],[]),old:resolve('Spinat TK'),canonical:resolve('Blattspinat, tiefgekühlt'),fresh:resolve('Blattspinat, frisch'),wed:p.deadline('2026-11-25','fruit'),sat:p.deadline('2026-11-28','fruit')};
   });
   assert.equal(actual.old,800);assert.equal(actual.canonical,800);assert.equal(actual.fresh,0);
   assert.equal(actual.wed,'2026-11-28');assert.equal(actual.sat,'2026-11-30');
   assert.deepEqual(actual.gaps.map(g=>[g.label,g.missing]),[['Mango frisch',1],['Couscous',12]]);
   assert(actual.laterIssues.some(i=>i.type==='window'&&i.block));
+  assert.deepEqual(actual.dairyGaps.map(g=>[g.label,g.missing,g.shortageDate]),[['Magerquark',200,'2026-12-05']]);
   console.log('PASS '+label+' production resolver and grocery forecast');
  }finally{await browser.close();}
 }

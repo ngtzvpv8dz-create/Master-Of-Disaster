@@ -818,7 +818,7 @@
       safeQuery('Einkauf',supabase.from('food_shopping_items').select('id,label,quantity,unit,checked,created_at').order('created_at')),
       safeQuery('Einkaufswagen',supabase.from('food_shopping_cart_state').select('id,shopping_key,added_at').order('added_at')),
       safeQuery('Restportionen',supabase.from('food_leftovers').select('id,recipe_id,source_meal_id,available_servings,original_servings,status,note,created_at,food_recipes(title,meal_type)').eq('status','available').gt('available_servings',0).order('created_at',{ascending:false})),
-      safeQuery('Produktstamm',supabase.from('shopping_products').select('id,inventory_id,category,brand,product_name,variant,barcode,active,product_data')),
+      safeQuery('Produktstamm',supabase.from('shopping_products').select('id,inventory_id,category,brand,product_name,variant,barcode,active,package_quantity,package_unit,product_data')),
       safeQuery('Kreatin-Einnahmen',supabase.from('food_creatine_intakes').select('id,intake_date,inventory_id,inventory_name,variant_label,quantity_g,creatine_g,confirmed_at').gte('intake_date',plusDays(todayIso(),-180)).lte('intake_date',planningHorizonIso()).order('intake_date',{ascending:false})),
       safeQuery('Gefrierportionen',supabase.from('food_freezer_portions').select('id,inventory_id,product_id,source_lot_id,frozen_lot_id,meal_ingredient_id,quantity,unit,status,needed_on,label,note,origin_lot_snapshot,frozen_at,thaw_started_at,thawed_at').neq('status','cancelled').order('needed_on',{ascending:true,nullsFirst:false})),
       safeQuery('TK-Meal-Prep',supabase.from('food_mealprep_freezer_portions').select('id,leftover_id,meal_id,servings,status,frozen_on,needed_on,thaw_started_at,thawed_at,note,created_at').in('status',['frozen','thawing','thawed']).order('needed_on',{ascending:true,nullsFirst:false})),
@@ -2388,12 +2388,12 @@
         +' data-leftover-id="'+esc(item.id)+'" data-servings="1" title="Nur bei tatsächlich eingefrorener Portion">🧊 1 Portion eingefroren bestätigen</button></article>';}).join('')+'</div></section>'
       :'';
     const freshness=window.ModFoodFreshnessV913?.auditPlan?.({
-      ...data,gaps:deriveShopping(data),today:todayIso(),resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:{name:use.name,unit:use.unit},inventoryRows:data.inventory||[],inventoryAliases:data.aliases||[]})
+      ...data,gaps:deriveShopping(data),today:todayIso(),resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows:data.inventory||[],inventoryAliases:data.aliases||[]})
     })||[];
     const freshnessMarkup=freshness.length
       ?'<details class="food-cloud-warning-v548" data-food-freshness-audit-details '+(freshnessAuditExpanded?'open':'')+'><summary><strong>Frische- und MHD-Prüfung: '+freshness.length+' Punkte</strong> · Details anzeigen</summary><div><span>Vor dem nächsten Einkauf diese Punkte klären. Keine Mengen oder Mahlzeiten wurden stillschweigend geändert.</span>'
-        +'<ul>'+freshness.slice(0,8).map(issue=>'<li><strong>'+esc(issue.subject)+'</strong> · '+esc(issue.message)+'</li>').join('')+'</ul>'
-        +(freshness.length>8?'<span>Weitere '+(freshness.length-8)+' Hinweise. Details im aktuellen Einkauf prüfen.</span>':'')
+        +'<ul>'+freshness.map(issue=>'<li><strong>'+esc(issue.subject)+'</strong> · '+esc(issue.message)+'</li>').join('')+'</ul>'
+        +(freshness.some(i=>i.block)?'<strong>Plan noch nicht freigabereif: blockierende Bestands-, Rest- oder Einkaufsfragen klären.</strong>':'')
         +'</div></details>'
       :'<section class="food-priority-strip-v544"><strong>Frische-Check</strong><span>Für die auswertbaren Plan- und Chargendaten keine Fristüberschreitung erkannt. Fehlende Öffnungsdaten bleiben ungeprüft.</span></section>';
     return '<div class="food-section-head-v544"><div><span>PLAN</span><h3>Geplant bis '+esc(fmtDate(horizon))+'</h3></div><small>Heute bleibt bei Heute</small></div>'+
@@ -3542,8 +3542,8 @@
         if(!/^\d{4}-\d{2}-\d{2}$/.test(bought))continue;
         const product=(data.products||[]).find(p=>p.id===lot.product_id);
         const declared=Number(product?.product_data?.fresh_use_within_days);
-        const end=policy.deadline(bought,kind,{mhd:lot.best_before_date,openedOn:lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at});
-        const maximum=kind==='vegetable'?7:2;
+        const end=policy.deadline(bought,kind,{mhd:lot.best_before_date,openedOn:lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at,item:stock,product});
+        const maximum=kind==='vegetable'?7:3;
         const plannedUntil=Number.isInteger(declared)&&declared>0&&declared<maximum?[end,plusDays(bought,declared)].sort()[0]:end;
         if(!plannedUntil)continue;
         // The planning deadline is not a disposal instruction: older physical stock remains
@@ -3566,7 +3566,7 @@
   }
 
   function takeDatedProduce(ledger,uses){
-    let supplied=0,shortageDate=null;
+    let supplied=0,shortageDate=null;const missingUses=[];
     for(const use of [...uses].sort((a,b)=>a.date.localeCompare(b.date)||(['breakfast','lunch','snack','dinner'].indexOf(a.mealType)-['breakfast','lunch','snack','dinner'].indexOf(b.mealType)))){
       let missing=Number(use.quantity)||0;
       for(const lot of ledger){
@@ -3575,9 +3575,9 @@
         const take=Math.min(missing,lot.available);
         lot.available-=take;missing-=take;supplied+=take;
       }
-      if(missing>1e-8&&!shortageDate)shortageDate=use.date;
+      if(missing>1e-8){if(!shortageDate)shortageDate=use.date;missingUses.push({...use,quantity:missing});}
     }
-    return {supplied,shortageDate};
+    return {supplied,shortageDate,missingUses};
   }
 
   function deriveShopping(data){
@@ -3589,6 +3589,7 @@
       .forEach(meal=>(meal.ingredients||[]).forEach(item=>{
         const quantity=num(item.quantity);
         if(quantity===null||quantity<=0)return;
+        if((meal.leftover_id||meal.source_meal_id)&&item.eaten_only_extra!==true)return;
         const name=ingredientName(item);
         if(isNonShoppingIngredient(name))return;
         const unit=String(item.unit||'').trim();
@@ -3669,6 +3670,8 @@
     const inventoryById=new Map(inventoryRows.map(item=>[item.id,item]));
     const inventoryByName=new Map(inventoryRows.map(item=>[normalizedIngredient(item.name,item.unit),item]));
     const gaps=[];
+    const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
+    const projectedCoverage=new Map((projection?.coverage||[]).filter(row=>row.ingredientId).map(row=>[String(row.ingredientId),row]));
 
     const shortageDateFor=(need,available)=>{
       let remaining=Math.max(0,available||0);
@@ -3786,10 +3789,11 @@
         if(!window.ModFoodFreshnessV913||!Array.isArray(data.lots)||eligible)return;
       }
 
-      const datedLedger=datedProduceShoppingLedger(data,stockInfo,need,need.explicitVariant?null:reservedLots);
+      const covered=need.uses.every(use=>{const row=projectedCoverage.get(String(use.ingredientId));return row&&row.unit===need.unit&&Math.abs(row.requested-use.quantity)<1e-8;});
+      const datedLedger=covered?null:datedProduceShoppingLedger(data,stockInfo,need,need.explicitVariant?null:reservedLots);
       const originalLotAmounts=datedLedger?.map(lot=>({...lot}))||[];
       let suppliedByVariant=0;
-      const datedAvailable=datedLedger?datedLedger.reduce((s,l)=>s+l.available,0):null;
+      const datedAvailable=covered?Math.max(0,Number(stockInfo.available)||0):datedLedger?datedLedger.reduce((s,l)=>s+l.available,0):null;
       // Physically frozen portions reserved for a specific planned ingredient are not
       // available for earlier meals. Reserve only verified, compatible real lots.
       const reservedForIngredient=new Map();
@@ -3797,7 +3801,7 @@
       const matchingStocks=new Set((stockInfo.stock?[stockInfo.stock]:(stockInfo.rows||[])).map(row=>String(row.id)));
       const countedLots=new Set();
       let reservedTotal=0;
-      if(!datedLedger){
+      if(!datedLedger&&!covered){
         for(const portion of data.freezer||[]){
           const ingredientId=String(portion.meal_ingredient_id||'');
           const use=ingredientUses.get(ingredientId);
@@ -3837,15 +3841,17 @@
       });
 
       [...windows.values()].sort((a,b)=>a.buyFrom.localeCompare(b.buyFrom)).forEach(window=>{
-        const dated=datedLedger?takeDatedProduce(datedLedger,window.uses):null;
+        const plannedCoverage=covered?window.uses.map(use=>projectedCoverage.get(String(use.ingredientId))):null;
+        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
         let reservedShortageDate=null;
+        const missingUses=dated?.missingUses||[];
         let available=dated?dated.supplied:0;
         if(!dated){
           for(const use of [...window.uses].sort((a,b)=>a.date.localeCompare(b.date)||(['breakfast','lunch','snack','dinner'].indexOf(a.mealType)-['breakfast','lunch','snack','dinner'].indexOf(b.mealType)))){
             const reserved=Math.min(use.quantity,reservedForIngredient.get(String(use.ingredientId||''))||0);
             const free=Math.min(remaining,Math.max(0,use.quantity-reserved));
             available+=reserved+free;remaining-=free;
-            if(reserved+free+1e-8<use.quantity&&!reservedShortageDate)reservedShortageDate=use.date;
+            if(reserved+free+1e-8<use.quantity){if(!reservedShortageDate)reservedShortageDate=use.date;missingUses.push({...use,quantity:use.quantity-reserved-free});}
           }
         }
         suppliedByVariant+=available;
@@ -3865,7 +3871,9 @@
           ...need,
           required:window.required,
           uses:window.uses,
+          missingUses,
           inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),
+          purchaseInventoryIds:[...matchingStocks],
           available,
           currentAvailable:datedAvailable??Math.max(0,stockInfo.available||0),
           missing:purchaseMissing,
@@ -3873,13 +3881,14 @@
           unitMismatch:stockInfo.unitMismatch,
           convertedStock:stockInfo.converted,
           stockUnverified:stockUnverified&&!(Number(stockInfo.available)>0),
+          perishableUnverified:Boolean(plannedCoverage?.some(row=>row.uncertain&&row.supplied+1e-8<row.requested)),
           shortageDate:actualShortageDate||window.shortageDate,
           buyFrom:window.buyFrom,
           freshDeadline:isFreshProduce?freshnessPolicy.deadline(window.buyFrom,produceKind):null,
           freshWindowDays:shortFreshWindowDays||null
         });
       });
-      if(need.explicitVariant&&stock&&stock.unit===need.unit){
+      if(!covered&&need.explicitVariant&&stock&&stock.unit===need.unit){
         reservedStock.set(String(stock.id),{unit:stock.unit,amount:(reservedStock.get(String(stock.id))?.amount||0)+suppliedByVariant});
         originalLotAmounts.forEach((lot,index)=>{
           const used=lot.available-(datedLedger[index]?.available||0);
