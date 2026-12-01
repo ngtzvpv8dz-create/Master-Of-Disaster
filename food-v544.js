@@ -3873,6 +3873,7 @@
           uses:window.uses,
           missingUses,
           inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),
+          purchaseInventoryIds:[...matchingStocks],
           available,
           currentAvailable:datedAvailable??Math.max(0,stockInfo.available||0),
           missing:purchaseMissing,
