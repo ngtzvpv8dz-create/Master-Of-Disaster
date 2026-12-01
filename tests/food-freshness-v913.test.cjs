@@ -226,3 +226,12 @@ test('projected pack reserve can serve later purchase-window demand before rest-
  const result=p.projectPurchaseRests({today:'2026-12-01',horizon:'2026-12-23',products:[{id:'p',inventory_id:'m',package_quantity:1000,package_unit:'g'}],gaps:[gap('2026-12-03',300,'2026-12-02'),gap('2026-12-06',200,'2026-12-05')]});
  assert.deepEqual(result.suggestions.map(x=>[x.date,x.quantity]),[['2026-12-04',500]]);
 });
+
+test('live pantry flavor names, dry ingredients, living herbs and frozen lots are exempt',()=>{
+ const names=['Cola Zero Mango','Kürbiskerne','Paprikapulver edelsüß','Kräuter der Provence','nimm2 Sommer Hit Wassermelone-Mango','Salatkernmix','GUT&GÜNSTIG Lungo Kaffeekapseln (orange)','REWE Regional Schnittlauch im Topf'];
+ for(const name of names)assert.equal(p.classify({name}),null,name);
+ const inventory=[{id:'b',name:'Wild-Heidelbeeren',unit:'g',quantity:410}];
+ const lots=[{id:'l',inventory_id:'b',product_id:'p',purchased_on:'2026-09-30',package_quantity:750,package_unit:'g',opened_remaining_quantity:410,opened_remaining_unit:'g',storage_location:'Tiefkühler'}];
+ const products=[{id:'p',variant:'tiefgefroren',product_data:{storage:'tiefgekühlt'}}];
+ assert.deepEqual(p.projectProduceRests({inventory,lots,products,today:'2026-12-01'}),{suggestions:[],issues:[]});
+});
