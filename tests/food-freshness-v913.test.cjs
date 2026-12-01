@@ -119,7 +119,7 @@ test('shelf-stable automatic buffer is not mistaken for unused fresh food',()=>{
 });
 
 test('Fruit retains shopping windows, vegetables use one week; MHD may shorten',()=>{
-  assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-27');
+  assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-28');
   assert.equal(p.deadline('2026-11-25','vegetable',{mhd:'2026-12-02'}),'2026-12-02');
   assert.equal(p.deadline('2026-11-25','fruit',{mhd:'2026-11-26'}),'2026-11-26');
   assert.equal(p.afterDeadline('2026-11-25','vegetable','2026-11-28','breakfast'),false);
@@ -191,4 +191,38 @@ test('leftover meals do not consume the source ingredients a second time',()=>{
  const meal=use('a','2026-12-01',100);
  const prep={...use('b','2026-12-02',100),source_meal_id:'source'};
  assert.equal(p.plannedUses([meal,prep],'2026-12-01').length,1);
+});
+
+
+test('rest day policy protects deadlines and reserves Saturday and Monday regular uses',()=>{
+ const gap=(name,buy,uses,id)=>({label:name,inventory_id:id,unit:'g',buyFrom:buy,missing:uses.reduce((s,u)=>s+u.quantity,0),required:uses.reduce((s,u)=>s+u.quantity,0),uses});
+ const meal=(date,quantity,mealType='dinner')=>({date,quantity,mealType});
+ const products=[{id:'p1',inventory_id:'carrot',package_quantity:1000,package_unit:'g'},{id:'p2',inventory_id:'berries',package_quantity:250,package_unit:'g'}];
+ const forecast=(gaps)=>p.projectPurchaseRests({gaps,products,today:'2026-12-01',horizon:'2026-12-23'}).suggestions;
+ const wed=forecast([gap('Möhren','2026-12-02',[meal('2026-12-03',500)],'carrot')]);
+ assert.deepEqual(wed.map(x=>[x.date,x.quantity]),[['2026-12-04',500]]);
+ const sat=forecast([gap('Möhren','2026-12-05',[meal('2026-12-08',500)],'carrot')]);
+ assert.deepEqual(sat.map(x=>[x.date,x.quantity]),[['2026-12-11',500]]);
+ const fruit=forecast([gap('Himbeeren','2026-12-02',[meal('2026-12-03',100),meal('2026-12-05',50,'breakfast')],'berries')]);
+ assert.deepEqual(fruit.map(x=>[x.date,x.quantity]),[['2026-12-04',100]]);
+ const weekend=forecast([gap('Himbeeren','2026-12-05',[meal('2026-12-07',50,'snack')],'berries')]);
+ assert.deepEqual(weekend.map(x=>[x.date,x.quantity]),[['2026-12-06',200]]);
+ assert.equal(p.restTarget({kind:'canned',bought:'2026-12-05',availableFrom:'2026-12-05',until:'2026-12-07',today:'2026-12-05'}),'2026-12-05');
+ assert.equal(p.restTarget({kind:'fruit',bought:'2026-12-05',until:'2026-12-07',today:'2026-12-07'}),'2026-12-07');
+ assert.equal(p.restTarget({kind:'fruit',bought:'2026-12-05',until:'2026-12-07',today:'2026-12-08'}),null);
+ assert.equal(p.deadline('2026-12-02','fruit',{product:{product_data:{fresh_use_within_days:2}}}),'2026-12-04');
+});
+test('existing carrot pack reserves later scheduled Saturday breakfast, without mutating stock',()=>{
+ const inventory=[{id:'m',name:'Möhren',quantity:800,unit:'g'}];
+ const lots=[{id:'l',inventory_id:'m',purchased_on:'2026-11-28',package_quantity:1000,package_unit:'g',opened_packages:1,opened_remaining_quantity:800,opened_remaining_unit:'g',batch_data:{opened_on:'2026-11-30'}}];
+ const meals=[use('a','2026-12-02',100,'m','Möhren'),use('b','2026-12-03',100,'m','Möhren'),use('c','2026-12-04',50,'m','Möhren'),{...use('d','2026-12-05',100,'m','Möhren'),meal_type:'breakfast'}];
+ const data={inventory,lots,meals,today:'2026-12-01'};
+ assert.deepEqual(p.projectProduceRests(data).suggestions.map(x=>[x.date,x.quantity]),[['2026-12-04',450]]);
+ assert.equal(p.projectProduceRests({...data,meals:[...meals,use('extra','2026-12-04',450,'m','Möhren')]}).suggestions.length,0);
+ assert.equal(inventory[0].quantity,800);
+});
+test('projected pack reserve can serve later purchase-window demand before rest-day allocation',()=>{
+ const gap=(date,quantity,buy)=>({label:'Möhren',inventory_id:'m',unit:'g',buyFrom:buy,missing:quantity,required:quantity,uses:[{date,quantity,mealType:'dinner'}]});
+ const result=p.projectPurchaseRests({today:'2026-12-01',horizon:'2026-12-23',products:[{id:'p',inventory_id:'m',package_quantity:1000,package_unit:'g'}],gaps:[gap('2026-12-03',300,'2026-12-02'),gap('2026-12-06',200,'2026-12-05')]});
+ assert.deepEqual(result.suggestions.map(x=>[x.date,x.quantity]),[['2026-12-04',500]]);
 });
