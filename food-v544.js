@@ -3793,7 +3793,7 @@
       const datedLedger=covered?null:datedProduceShoppingLedger(data,stockInfo,need,need.explicitVariant?null:reservedLots);
       const originalLotAmounts=datedLedger?.map(lot=>({...lot}))||[];
       let suppliedByVariant=0;
-      const datedAvailable=covered?need.uses.reduce((sum,use)=>sum+projectedCoverage.get(String(use.ingredientId)).supplied,0):datedLedger?datedLedger.reduce((s,l)=>s+l.available,0):null;
+      const datedAvailable=covered?Math.max(0,Number(stockInfo.available)||0):datedLedger?datedLedger.reduce((s,l)=>s+l.available,0):null;
       // Physically frozen portions reserved for a specific planned ingredient are not
       // available for earlier meals. Reserve only verified, compatible real lots.
       const reservedForIngredient=new Map();
