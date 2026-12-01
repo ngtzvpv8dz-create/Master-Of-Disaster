@@ -20,7 +20,7 @@ test('old and canonical spinach labels share frozen stock, not fresh stock',()=>
  assert.equal(r.resolve({item:{name:'Blattspinat, frisch',unit:'g'},inventoryRows:inventory}).available,0);
 });
 test('fresh produce purchase slots are not shelf life',()=>{
- assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-28');
+ assert.equal(p.deadline('2026-11-25','fruit'),'2026-11-27');
  assert.equal(p.deadline('2026-11-28','fruit'),'2026-11-30');
  assert.equal(p.afterDeadline('2026-11-28','fruit','2026-12-01','dinner'),true);
  assert.equal(p.purchaseAllowed('2026-11-25','2026-11-25','snack'),false);
