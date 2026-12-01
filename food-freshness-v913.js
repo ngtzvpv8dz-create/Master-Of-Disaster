@@ -325,9 +325,11 @@
       const matches=products.filter(p=>p.active!==false&&candidateIds.has(String(p.inventory_id)));
       const known=matches.map(product=>({product,pack:packageAmount(product,unit)})).filter(x=>x.pack>0);
       if(!known.length){unknown.push(gap.label);continue;}
-      // Choose only an evidenced package size; if several sizes exist choose
-      // the smallest as a conditional purchasing recommendation.
-      known.sort((a,b)=>a.pack-b.pack);
+      // Prefer a verified pack that exactly covers this shopping window.
+      // Otherwise retain the smallest known pack as the conditional recommendation.
+      // A 285 g need must not suggest two 235 g cans if a 285 g can exists.
+      const exact=x=>Math.abs(Math.ceil((amount-1e-8)/x.pack)*x.pack-amount)<1e-8;
+      known.sort((a,b)=>Number(exact(b))-Number(exact(a))||a.pack-b.pack);
       const {product,pack}=known[0];
       const uses=(Array.isArray(gap.missingUses)?gap.missingUses:
         Math.abs(Number(gap.required)-amount)<1e-8?(gap.uses||[]):
