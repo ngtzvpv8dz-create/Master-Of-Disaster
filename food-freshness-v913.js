@@ -22,6 +22,8 @@
     const n=textName(item);
     if(!n||/^(beutel|teebeutel)$/i.test(String(item?.unit||''))||/\b(tee|teebeutel)\b/.test(n))return null;
     if(/\b(holy|hydration|isoclear|protein|energy drink|eistee|fruchtpulver|aroma)\b/.test(n))return null;
+    // Flavor names and dry pantry goods must never become fresh produce.
+    if(/cola|pepsi|kaffeekapsel|nimm2|paprikapulver|krauter der provence|salatkernmix|kurbiskerne|im topf/.test(n))return null;
     if(/\b(tk|tiefkuhl|tiefgekuhlt|gefroren|tiefgefroren|frozen|getrocknet|trocken|pulver)\b/.test(n))return null;
     if(/wrap|tortilla/.test(n))return 'wrap';
     if(/brot|brotchen|toast|pita|pide|baguette/.test(n))return 'bread';
@@ -376,8 +378,11 @@
       if(stock.is_active===false||!['fruit','vegetable'].includes(kind)||!(Number(stock.quantity)>0))continue;
       const entries=[];
       let ambiguous=false,total=0;
-      for(const lot of lots.filter(l=>String(l.inventory_id)===String(stock.id)&&(Number(l.unopened_packages)>0||Number(l.opened_remaining_quantity)>0))){
-        if(/tk|tiefkuhl|tiefkühl|gefrier|freezer|frozen/i.test(String(lot.storage_location||'')))continue;
+      const activeLots=lots.filter(l=>String(l.inventory_id)===String(stock.id)&&(Number(l.unopened_packages)>0||Number(l.opened_remaining_quantity)>0));
+      const frozen=lot=>/\b(tk|tiefkuhl\w*|tiefgefro\w*|gefrier\w*|freezer|frozen)\b/.test(norm([lot.storage_location,byProduct.get(String(lot.product_id))?.variant,byProduct.get(String(lot.product_id))?.product_data?.storage].filter(Boolean).join(' ')));
+      if(activeLots.length&&activeLots.every(frozen))continue;
+      for(const lot of activeLots){
+        if(frozen(lot))continue;
         const pack=quantityIn(lot.package_quantity,lot.package_unit,stock.unit);
         const open=quantityIn(lot.opened_remaining_quantity||0,lot.opened_remaining_unit||lot.package_unit,stock.unit);
         const count=Number(lot.unopened_packages)||0;
