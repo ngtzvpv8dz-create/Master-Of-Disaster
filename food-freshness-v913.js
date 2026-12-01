@@ -20,7 +20,7 @@
   const textName=item=>norm([item?.name||item?.label||'',item?.variant||''].join(' '));
   function classify(item){
     const n=textName(item);
-    if(!n)return null;
+    if(!n||/^(beutel|teebeutel)$/i.test(String(item?.unit||''))||/\b(tee|teebeutel)\b/.test(n))return null;
     if(/\b(holy|hydration|isoclear|protein|energy drink|eistee|fruchtpulver|aroma)\b/.test(n))return null;
     if(/\b(tk|tiefkuhl|tiefgekuhlt|gefroren|tiefgefroren|frozen|getrocknet|trocken|pulver)\b/.test(n))return null;
     if(/wrap|tortilla/.test(n))return 'wrap';
@@ -28,7 +28,8 @@
     if(/hahnchen|pute|rind|schwein|mett|hackfleisch|huhner|geflugel/.test(n))return 'meat';
     if(/^(?:h milch|haltbare milch|haltbarmilch)\b/.test(n))return 'shelf_milk';
     if(/quark|skyr|joghurt|yoghurt|frischkase|huttenkase|hirtenkase|feta|mozzarella|ricotta|milch|kefir|ayran|schmand|sahne/.test(n))return 'dairy';
-    if(/\b(dose|konserve|glas)\b/.test(n)&&/\b(mais|bohnen|kichererbsen|erbsen|ananas|tomaten|salsa|passata)\b/.test(n))return 'canned';
+    if(/\b(dose|konserve|glas)\b/.test(n)&&/mais|bohnen|kichererbsen|erbsen|ananas|tomaten|salsa|passata/.test(n))return 'canned';
+    if(/ananasstucke.*(eigenen saft|dose)|sonnenmais konserve/.test(n))return 'canned';
     if(/glasnudel|susskartoffel.*nudel|sußkartoffel.*nudel/.test(n))return null;
     if(/passierte tomaten|passata|tomatenmark|kichererbsen abgetropft/.test(n))return 'canned';
     if(/batate|su(?:ss|ß)kartoffel/.test(n))return 'vegetable';
@@ -37,16 +38,28 @@
     if(/tomate|paprika|gurke|karotte|mohre|zucchini|aubergine|brokkoli|salat|champignon|pilz|radieschen|kohl|spinat|sellerie|kurbis|lauch|krauter|petersilie|schnittlauch/.test(n))return 'vegetable';
     return null;
   }
-  function deadline(purchaseDate,kind,{openedOn=null,mhd=null}={}){
+  // #525: purchase date is not the opening date of shelf-stable dairy.
+  // #496: cans have a seven-day ceiling, overridden by a shorter product rule.
+  // Milk has a distinct flexible 14-day planning window; safety review is separate.
+  function openLimit(kind,item={},product={}){
+    const n=textName(item),data=product?.product_data||{};
+    const fallback=kind==='shelf_milk'?14:kind==='dairy'?(/feta|hirtenkase|mozzarella/.test(n)?3:7):kind==='canned'?7:null;
+    const inclusive=Number(data.max_calendar_days_from_open_including_opening_day);
+    const explicit=Number(data.after_open_use_within_days);
+    const shorter=[Number.isInteger(inclusive)&&inclusive>0?inclusive-1:null,
+      Number.isInteger(explicit)&&explicit>0?explicit:null].filter(v=>v!==null);
+    if(fallback===null)return shorter.length?Math.min(...shorter):null;
+    return Math.min(fallback,...shorter);
+  }
+  function deadline(purchaseDate,kind,{openedOn=null,mhd=null,item={},product={}}={}){
     const purchased=iso(purchaseDate),open=iso(openedOn),bestBefore=iso(mhd);
     const constraints=[];
-    // Wednesday evening: next three days (Thu-Sat); Saturday: Sat-Mon.
-    if(purchased&&kind==='fruit')constraints.push(shift(purchased,new Date(purchased+'T12:00:00Z').getUTCDay()===3?3:2));
+    if(purchased&&kind==='fruit')constraints.push(shift(purchased,2));
     if(purchased&&kind==='vegetable')constraints.push(shift(purchased,7));
-    if(purchased&&kind==='dairy')constraints.push(shift(purchased,7));
     if(purchased&&kind==='bread')constraints.push(shift(purchased,14));
     if(purchased&&kind==='meat')constraints.push(shift(purchased,2));
-    if(open)constraints.push(shift(open,7));
+    const limit=openLimit(kind,item,product);
+    if(open&&limit!==null)constraints.push(shift(open,limit));
     if(bestBefore)constraints.push(bestBefore);
     return constraints.sort()[0]||null;
   }
@@ -64,11 +77,6 @@
     const end=deadline(purchaseDate,kind,extras);
     if(!end||!iso(mealDate))return false;
     if(mealDate>end)return true;
-    if(mealDate===end&&kind==='dairy'&&iso(purchaseDate)&&shift(purchaseDate,7)===end){
-      const day=new Date(end+'T12:00:00Z').getUTCDay();
-      if(day===6)return mealType!=='breakfast';
-      if(day===3)return mealType==='dinner';
-    }
     return false;
   }
   const makeIssue=(type,subject,message,block=false)=>({type,subject:String(subject||''),message,block});
@@ -81,7 +89,7 @@
       if(!date)continue;
       if(!purchaseAllowed(buy,date,use?.mealType)){
         issues.push(makeIssue('slot',gap.label,'Einkaufszeitpunkt '+buy+' liegt nach der geplanten '+date+'-Mahlzeit. Erst Einkaufsslot oder Rezept korrigieren.',true));
-      }else if(afterDeadline(buy,kind,date,use?.mealType)){
+      }else if(afterDeadline(buy,kind,date,use?.mealType,{item:gap})){
         const frozenOption=kind==='meat';
         issues.push(makeIssue(frozenOption?'freeze':'window',gap.label,
           frozenOption
@@ -115,18 +123,164 @@
   function plannedUses(meals,today){
     const result=[];
     for(const meal of meals||[]){
-      if(meal.status==='skipped'||meal.status==='completed'||meal.status==='prepared'||meal.status==='consumed')continue;
+      if(meal.status==='skipped'||meal.status==='completed'||meal.status==='prepared'||meal.status==='consumed'||meal.inventory_booked_at)continue;
       const date=iso(meal.meal_date);
       if(!date||date<today)continue;
       for(const ingredient of meal.ingredients||[]){
         if(!(Number(ingredient.quantity)>0))continue;
-        result.push({name:ingredient.name||ingredient.label||'',inventory_id:ingredient.inventory_id||null,
+        if((meal.leftover_id||meal.source_meal_id)&&ingredient.eaten_only_extra!==true)continue;
+        result.push({name:ingredient.name||ingredient.label||'',label:ingredient.label||ingredient.name||'',ingredientId:ingredient.id||null,explicit_stock_selection:ingredient.explicit_stock_selection===true,inventory_id:ingredient.inventory_id||null,
           date,mealType:meal.meal_type||'',quantity:Number(ingredient.quantity),unit:ingredient.unit||''});
       }
     }
     return result;
   }
-  function planIssues({meals=[],inventory=[],lots=[],today=null,resolveStock=null}={}){
+  const restKinds=new Set(['dairy','canned','shelf_milk']);
+  const quantityIn=(qty,unit,target)=>{
+    const q=Number(qty);
+    if(!Number.isFinite(q)||q<0)return null;
+    const u=String(unit||target||'').trim(),t=String(target||'').trim();
+    if(u===t)return q;
+    if(u==='kg'&&t==='g'||u==='l'&&t==='ml')return q*1000;
+    if(u==='g'&&t==='kg'||u==='ml'&&t==='l')return q/1000;
+    return null;
+  };
+  const orderMeal=type=>({breakfast:0,lunch:1,snack:2,dinner:3}[type]??4);
+  const useOrder=(a,b)=>a.date.localeCompare(b.date)||orderMeal(a.mealType)-orderMeal(b.mealType);
+  const roundQty=q=>Number(q.toFixed(3));
+  // Read-only, chronological physical-lot projection. Closed packs remain closed
+  // until the first projected withdrawal; open remainders cannot be allocated twice.
+  // Do not guess missing dates, units, compatibility or opening times.
+  function projectRestUsage({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
+    const from=iso(today)||new Date().toISOString().slice(0,10);
+    const uses=plannedUses(meals,from).sort(useOrder);
+    const horizon=uses.reduce((m,u)=>u.date>m?u.date:m,from);
+    const issues=[],allocations=[],shortages=[],byStock=new Map(),productsById=new Map(products.map(p=>[String(p.id),p]));
+    const allStocks=new Map(inventory.filter(i=>i.is_active!==false).map(i=>[String(i.id),i]));
+    const add=(type,stock,message,block=true)=>issues.push(makeIssue(type,stock.name,message,block));
+    for(const stock of allStocks.values()){
+      const kind=classify(stock);
+      if(!restKinds.has(kind)||!(Number(stock.quantity)>0))continue;
+      const rows=lots.filter(l=>String(l.inventory_id)===String(stock.id)&&(Number(l.unopened_packages)>0||Number(l.opened_remaining_quantity)>0||Number(l.opened_packages)>0));
+      const state={stock,kind,rows:[],segments:[],used:0};
+      byStock.set(String(stock.id),state);
+      if(!rows.length){
+        add('unknown',stock,'Bestand vorhanden, aber keine auswertbare Charge. Öffnungsdatum und MHD vor Verwendung klären.');
+        continue;
+      }
+      let total=0,ambiguous=false;
+      for(const lot of rows){
+        const id=String(lot.id||stock.id+'|'+state.rows.length);
+        const product=productsById.get(String(lot.product_id))||{};
+        const frozen=/tk|tiefkuhl|tiefkühl|gefrier|freezer|frozen/i.test(String(lot.storage_location||''));
+        const count=Number(lot.unopened_packages)||0;
+        const pack=quantityIn(lot.package_quantity,lot.package_unit,stock.unit);
+        const open=quantityIn(lot.opened_remaining_quantity||0,lot.opened_remaining_unit||lot.package_unit,stock.unit);
+        const bought=iso(lot.purchased_on),mhd=iso(lot.best_before_date);
+        const opened=iso(lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at);
+        const limit=openLimit(kind,stock,product);
+        const row={id,lot,stock,kind,product,count,pack,bought,mhd,limit,frozen};
+        if(frozen){
+          // Frozen portions and thaw reservations are handled by the dedicated
+          // freezer allocator; do not turn their old fridge MHD into a disposal warning.
+          if(pack!==null&&open!==null)total+=count*pack+open;
+          else ambiguous=true;
+          continue;
+        }
+        if((count>0&&!(pack>0))||open===null||(Number(lot.opened_packages)>0&&!(open>0))){
+          ambiguous=true;
+          add('unknown',stock,'Packungsgröße oder offene Restmenge der Charge ist nicht eindeutig. Keine sichere Mengenfreigabe.');
+          if(mhd&&mhd<from)add('lot',stock,'MHD der Charge '+mhd+' ist überschritten. Nicht ungeprüft verplanen.');
+          continue;
+        }
+        total+=count*(pack||0)+open;
+        state.rows.push(row);
+        if(open>0){
+          const end=deadline(bought,kind,{openedOn:opened,mhd,item:stock,product});
+          state.segments.push({row,amount:open,opened,end,known:Boolean(opened),actual:true});
+          if(!opened)add('unknown',stock,roundQty(open)+' '+stock.unit+' geöffnet, Öffnungsdatum unbekannt. Rest vor weiterer Planung prüfen.');
+          if(end&&end<from)add('lot',stock,roundQty(open)+' '+stock.unit+' geöffnet, Frist '+end+' bereits überschritten. Zustand klären, nicht automatisch entsorgen.');
+          if(kind==='shelf_milk'&&opened&&shift(opened,4)<from&&end>=from)
+            add('milk-review',stock,'H-Milch seit '+opened+' geöffnet. Flexible Planungsfrist ist keine Haltbarkeitsgarantie; Herstellerhinweis und Lagerung prüfen.',false);
+        }
+        if(count>0&&!mhd&&kind!=='canned')add('unknown',stock,'Ungeöffnete Charge ohne eindeutiges MHD. Datum vor Freigabe prüfen.');
+        if(count>0&&mhd&&mhd<from)add('lot',stock,'Ungeöffnete Charge mit MHD '+mhd+' liegt außerhalb der Planungsfrist. Keine automatische Entsorgung.');
+      }
+      if(ambiguous||Math.abs(total-Number(stock.quantity))>0.001){
+        // A disagreement never becomes additional available stock.
+        add('unknown',stock,'Chargenmengen erklären den Gesamtbestand nicht vollständig; Bestandsabgleich erforderlich.');
+        state.invalid=true;
+      }
+    }
+    function candidates(use){
+      const resolved=typeof resolveStock==='function'?resolveStock(use):null;
+      const rows=resolved?.stock?[resolved.stock]:Array.isArray(resolved?.rows)?resolved.rows:[];
+      if(resolved&&rows.length)return rows.map(x=>byStock.get(String(x.id))).filter(Boolean);
+      if(use.inventory_id)return [byStock.get(String(use.inventory_id))].filter(Boolean);
+      return [...byStock.values()].filter(s=>norm(s.stock.name)===norm(use.name));
+    }
+    for(const use of uses){
+      const states=[...new Set(candidates(use))];
+      if(!states.length)continue;
+      const applicable=states.filter(s=>quantityIn(use.quantity,use.unit,s.stock.unit)!==null&&quantityIn(1,s.stock.unit,use.unit)!==null);
+      if(!applicable.length){
+        for(const s of states)add('unknown',s.stock,'Einheit für die Verwendung am '+use.date+' ist nicht eindeutig umrechenbar.');
+        continue;
+      }
+      let remaining=use.quantity;
+      const take=(state,row,amount)=>{
+        const inUse=quantityIn(amount,state.stock.unit,use.unit);
+        if(!(inUse>0))return;
+        remaining=Math.max(0,remaining-inUse);
+        state.used+=amount;
+        allocations.push({ingredientId:use.ingredientId,date:use.date,mealType:use.mealType,inventoryId:state.stock.id,lotId:row.id,quantity:amount,unit:state.stock.unit});
+      };
+      const segmentOrder=(a,b)=>(a.seg.end||'9999-12-31').localeCompare(b.seg.end||'9999-12-31')||(a.seg.opened||'9999-12-31').localeCompare(b.seg.opened||'9999-12-31');
+      const available=applicable.flatMap(state=>state.invalid?[]:state.segments.map(seg=>({state,seg}))).sort(segmentOrder);
+      for(const {state,seg} of available){
+        if(remaining<=1e-8)break;
+        if(!seg.known||!seg.end||seg.end<use.date||seg.opened>use.date||!(seg.amount>0))continue;
+        const used=Math.min(seg.amount,quantityIn(remaining,use.unit,state.stock.unit));
+        seg.amount-=used;take(state,seg.row,used);
+      }
+      const unopened=applicable.flatMap(state=>state.invalid?[]:state.rows.map(row=>({state,row}))).sort((a,b)=>(a.row.mhd||'9999-12-31').localeCompare(b.row.mhd||'9999-12-31')||(a.row.bought||'9999-12-31').localeCompare(b.row.bought||'9999-12-31'));
+      for(const {state,row} of unopened){
+        if(remaining<=1e-8)break;
+        if(!(row.count>0)||!(row.pack>0)||(row.mhd&&row.mhd<use.date)||(row.bought&&row.bought>use.date))continue;
+        // An unknown date must not be used to certify a perishable pack.
+        if(!row.mhd&&state.kind!=='canned')continue;
+        const needed=quantityIn(remaining,use.unit,state.stock.unit);
+        const full=Math.min(row.count,Math.floor((needed+1e-8)/row.pack));
+        if(full>0){row.count-=full;take(state,row,full*row.pack);}
+        if(remaining<=1e-8||row.count<=0)continue;
+        const used=Math.min(row.pack,quantityIn(remaining,use.unit,state.stock.unit));
+        row.count--;take(state,row,used);
+        const end=deadline(row.bought,state.kind,{openedOn:use.date,mhd:row.mhd,item:state.stock,product:row.product});
+        if(row.pack-used>1e-8)state.segments.push({row,amount:row.pack-used,opened:use.date,end,known:true,actual:false});
+      }
+      if(remaining>1e-8){
+        shortages.push({ingredientId:use.ingredientId,date:use.date,quantity:roundQty(remaining),unit:use.unit});
+        add('lot',states[0].stock,'Am '+use.date+' fehlen nach chronologischer Chargenprüfung '+roundQty(remaining)+' '+use.unit+' aus bestätigtem Bestand. Einkauf oder Rezept und offene Chargen prüfen.');
+      }
+    }
+    for(const state of byStock.values()){
+      const {stock,kind}=state;
+      for(const seg of state.segments){
+        if(!(seg.amount>1e-8))continue;
+        add('rest',stock,roundQty(seg.amount)+' '+stock.unit+(seg.actual?' vorhandener offener Rest':' Rest nach geplanter Öffnung am '+seg.opened)+' ohne fristgerechte weitere Verwendung'+(seg.end?' (spätestens '+seg.end+')':' (Öffnungsfrist unbekannt)')+'. Verbrauch rechtzeitig einplanen oder geeignete Konservierung prüfen; überalterte Ware nicht neu verplanen.',kind!=='shelf_milk');
+      }
+      if(kind==='dairy'){
+        for(const row of state.rows){
+          if(row.count>0){
+            const overdue=Boolean(row.mhd&&row.mhd<=horizon);
+            add('rest',stock,roundQty(row.count*row.pack)+' '+stock.unit+' ungeöffnet, im aktuellen Plan nicht vollständig verplant'+(row.mhd?' (MHD '+row.mhd+')':' (MHD unbekannt)')+'. Vor einem weiteren Kauf Verbrauch planen.',overdue||!row.mhd);
+          }
+        }
+      }
+    }
+    return {issues,allocations,shortages,horizon,ready:!issues.some(i=>i.block)};
+  }
+  function planIssues({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
     const from=iso(today)||new Date().toISOString().slice(0,10);
     const uses=plannedUses(meals,from),issues=[],stocks=new Map(inventory.map(i=>[String(i.id),i]));
     const emitted=new Set();
@@ -140,7 +294,7 @@
       const stock=candidates[0];
       if(!stock)continue;
       const kind=classify(stock)||classify(use);
-      if(!kind||kind==='durable'||kind==='wrap')continue;
+      if(!kind||kind==='durable'||kind==='wrap'||restKinds.has(kind))continue;
       const candidateIds=new Set(candidates.map(row=>String(row.id)));
       const relevant=lots.filter(l=>candidateIds.has(String(l.inventory_id))
         &&((Number(l.unopened_packages)>0)||(Number(l.opened_remaining_quantity)>0)));
@@ -165,7 +319,7 @@
         ?'Am '+use.date+' geplant; vorhandene Frischware liegt außerhalb der Einkaufs-Planungsfrist oder des MHD. Vor Verwendung Zustand prüfen; die Planungsfrist ist kein Verfallsdatum.'
         :'Am '+use.date+' geplant, aber alle datierten vorhandenen Chargen überschreiten Frischefrist/MHD oder wurden erst später gekauft. Charge und Einkauf vor der Zubereitung prüfen.',!produce));
     }
-    return issues;
+    return [...issues,...projectRestUsage({meals,inventory,lots,products,today,resolveStock}).issues];
   }
   function stockupIssues(row,uses,familyKey){
     const general=row?.general||{};
@@ -201,5 +355,5 @@
     return [...unique.values()];
   }
   return Object.freeze({classify,deadline,purchaseAllowed,afterDeadline,gapIssues,
-    plannedUses,planIssues,stockupIssues,auditPlan,shift});
+    plannedUses,planIssues,stockupIssues,auditPlan,shift,openLimit,projectRestUsage});
 });
