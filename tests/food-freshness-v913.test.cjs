@@ -235,3 +235,9 @@ test('live pantry flavor names, dry ingredients, living herbs and frozen lots ar
  const products=[{id:'p',variant:'tiefgefroren',product_data:{storage:'tiefgekühlt'}}];
  assert.deepEqual(p.projectProduceRests({inventory,lots,products,today:'2026-12-01'}),{suggestions:[],issues:[]});
 });
+
+test('285 g corn need chooses the evidenced 285 g can, not two 235 g cans',()=>{
+ const gap={label:'Sonnenmais Konserve',inventory_id:'corn',unit:'g',buyFrom:'2026-12-12',missing:285,required:285,uses:[{date:'2026-12-14',mealType:'breakfast',quantity:60},{date:'2026-12-14',mealType:'dinner',quantity:225}]};
+ const products=[{id:'p1',inventory_id:'corn',package_quantity:300,package_unit:'g',product_data:{drained_weight_g:235}},{id:'p2',inventory_id:'corn',package_quantity:340,package_unit:'g',product_data:{drained_weight_g:285}}];
+ assert.deepEqual(p.projectPurchaseRests({gaps:[gap],products,today:'2026-12-01',horizon:'2026-12-23'}).suggestions,[]);
+});
