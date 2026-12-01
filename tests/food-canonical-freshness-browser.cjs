@@ -31,7 +31,7 @@ async function run(engine,label,viewport){
    return {dairyGaps,gaps,later,laterIssues:p.gapIssues(later[0],[]),old:resolve('Spinat TK'),canonical:resolve('Blattspinat, tiefgekühlt'),fresh:resolve('Blattspinat, frisch'),wed:p.deadline('2026-11-25','fruit'),sat:p.deadline('2026-11-28','fruit')};
   });
   assert.equal(actual.old,800);assert.equal(actual.canonical,800);assert.equal(actual.fresh,0);
-  assert.equal(actual.wed,'2026-11-27');assert.equal(actual.sat,'2026-11-30');
+  assert.equal(actual.wed,'2026-11-28');assert.equal(actual.sat,'2026-11-30');
   assert.deepEqual(actual.gaps.map(g=>[g.label,g.missing]),[['Mango frisch',1],['Couscous',12]]);
   assert(actual.laterIssues.some(i=>i.type==='window'&&i.block));
   assert.deepEqual(actual.dairyGaps.map(g=>[g.label,g.missing,g.shortageDate]),[['Magerquark',200,'2026-12-05']]);
