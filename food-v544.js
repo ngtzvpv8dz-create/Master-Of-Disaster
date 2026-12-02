@@ -32,7 +32,7 @@
   const SESSION_TIMEOUT_MS=5000;
   // The outer deadline must exceed session + longest bounded source deadline.
   const FOOD_LOAD_TIMEOUT_MS=SESSION_TIMEOUT_MS+LONG_REQUEST_TIMEOUT_MS+5000;
-  const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities'];
+  const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays'];
   let sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
   let cloudIssues=[];
   const cardArcs=new Map();
@@ -400,7 +400,7 @@
   const SHOPPING_DATE_OVERRIDES={'2026-10-03':'2026-10-02','2026-10-17':'2026-10-16','2026-10-31':'2026-10-30','2026-11-07':'2026-11-06'};
   const SHOPPING_OVERDUE_LOOKBACK_DAYS=7;
   const recentPlanningStartIso=()=>plusDays(todayIso(),-SHOPPING_OVERDUE_LOOKBACK_DAYS);
-  const regularShoppingDate=(iso,mealType='')=>{
+  const regularShoppingDate=(iso,mealType='',extraDays=[])=>{
     // Holiday advance: Friday breakfast precedes the Friday morning trip; later meals follow it.
     if(iso==='2026-10-30'&&mealType!=='breakfast')return '2026-10-30';
     // A specifically rescheduled shopping day must win over the normal
@@ -416,7 +416,16 @@
     else if(day===5)offset=-2;
     else if(day===6)offset=mealType==='breakfast'?-3:0;
     const normal=plusDays(iso,offset);
-    return SHOPPING_DATE_OVERRIDES[normal]||normal;
+    const regular=SHOPPING_DATE_OVERRIDES[normal]||normal;
+    // Additional trips are dated, user-specific and start at the selected meal.
+    const order=['breakfast','lunch','snack','dinner'];
+    const mealIndex=order.indexOf(mealType);
+    return (extraDays||[]).filter(row=>{
+      const date=String(row.shopping_date||'');
+      const first=order.indexOf(row.first_meal);
+      return /^\d{4}-\d{2}-\d{2}$/.test(date)&&first>=0&&date>=regular&&
+        (date<iso||(date===iso&&mealIndex>=first));
+    }).map(row=>String(row.shopping_date)).sort().pop()||regular;
   };
   // V820: Fragile fresh berries and products with an explicit short fresh
   // consumption window must be purchased near their planned use, not several
@@ -826,7 +835,8 @@
       safeQuery('Zusatzverzehr-Historie',loadExtraHistory(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
       safeQuery('Zubereitungs-Checkliste',loadPrepChecks(supabase),LONG_REQUEST_TIMEOUT_MS),
       safeQuery('Zutatenvorlieben',supabase.from('food_ingredient_preferences').select('id,ingredient_name,preference,note').eq('is_current_selection',true).order('ingredient_name'),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS)
+      safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
+      safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date'))
     ]);
 
     cloudIssues=[];
@@ -858,7 +868,8 @@
       extras:take('extras',13,rows=>rows),
       prepChecks:take('prepChecks',14,rows=>rows),
       preferences:take('preferences',15,rows=>rows),
-      ingredientIdentities:take('ingredientIdentities',16,rows=>rows)
+      ingredientIdentities:take('ingredientIdentities',16,rows=>rows),
+      extraShoppingDays:take('extraShoppingDays',17,rows=>rows)
     };
   }
 
@@ -3825,7 +3836,7 @@
       const isFreshProduce=['fruit','vegetable'].includes(produceKind);
 
       need.uses.forEach(use=>{
-        const routineBuyFrom=regularShoppingDate(use.date,use.mealType);
+        const routineBuyFrom=regularShoppingDate(use.date,use.mealType,data.extraShoppingDays);
         const freshBuyFrom=shortFreshWindowDays?plusDays(use.date,-shortFreshWindowDays):null;
         // For fresh berries planned beyond the normal shopping's freshness
         // window, defer to the first suitable date. Buying on meal day
@@ -6340,6 +6351,7 @@
     return {
       plannedShoppingUses,
       plannedIngredientUses,
+      extraShoppingDays:(data.extraShoppingDays||[]).map(row=>({...row})),
       mealPlanVerified:sourceIsReal('meals'),
       gaps:gaps.map(item=>({...item,canonicalLabel:((state?.ingredientIdentities||[]).length||canonicalIngredientName({name:item.label,inventory_id:item.inventory_id})!==item.label)?canonicalIngredientName({name:item.label,inventory_id:item.inventory_id}):null,uses:Array.isArray(item.uses)?item.uses.map(use=>({...use})):[]})),
       manualFood:manualFood.map(item=>({...item})),
