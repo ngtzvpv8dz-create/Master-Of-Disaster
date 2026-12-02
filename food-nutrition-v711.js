@@ -6,7 +6,7 @@
   'use strict';
   if(window.__modFoodNutritionV711)return;
 
-  const VERSION='V941';
+  const VERSION='V955';
   const ROOT_ID='modFoodV544';
   const ZERO_NAMES=new Set(['wasser','leitungswasser','salz']);
   let timer=null;
@@ -243,6 +243,8 @@
     const need=text(name);
     const base=text(family);
     if(!need||!base)return null;
+    const spinach=need.replace(/[,–-]+/g,' ').replace(/\s+/g,' ');
+    if(['spinat','blattspinat'].includes(base)&&/^(?:(?:tk|tiefgekühlt|tiefgefroren) )?(?:blattspinat|spinat)(?: (?:tk|tiefgekühlt|tiefkühl|gefroren|tiefgefroren))?$/.test(spinach)&&/\b(?:tk|tiefgekühlt|tiefkühl|gefroren|tiefgefroren)\b/.test(spinach))return 'frozen';
     // V830: "Frischkäse leicht" darf NICHT aus dem getrennten körnigen
     // Frischkäse-Familienvorrat bedient werden. Exakte Sorte hat Vorrang.
     if(need==='frischkäse leicht'&&base!=='frischkäse leicht')return null;
@@ -544,6 +546,8 @@
   function reserveConfirmedAllocation(item,quantities,data){
     const parts=Array.isArray(item?.allocation_override)?item.allocation_override:null;
     if(!parts?.length)return false;
+    const wanted=number(item.quantity);
+    if(wanted>0&&parts.every(p=>p?.prebooked===true&&number(p.quantity)>0&&text(p.unit)===text(item.unit))&&Math.abs(parts.reduce((sum,p)=>sum+number(p.quantity),0)-wanted)<.001)return true;
     const reservations=[];
     let total=0;
     for(const part of parts){
@@ -1009,7 +1013,13 @@
       ?stocks.find(row=>String(row.id)===String(item.inventory_id))
       :(()=>{
         const matches=stocks.filter(row=>key(row.name)===key(name));
-        return matches.length===1?matches[0]:null;
+        if(matches.length===1)return matches[0];
+        // Explicitly frozen spinach aliases may refer to several brands in one stock row.
+        if(familyMatch(name,'Spinat')==='frozen'){
+          const frozen=stocks.filter(row=>row.is_active!==false&&familyMatch(name,row.family_name)==='frozen'&&rowMode(row)==='frozen');
+          if(frozen.length===1)return frozen[0];
+        }
+        return null;
       })();
     if(!stock)return null;
     const stockUnit=text(stock.unit),unit=text(item.unit);

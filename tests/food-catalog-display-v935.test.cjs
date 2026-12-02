@@ -13,13 +13,13 @@ test('canonical labels and old booking keys are separate',()=>{
  const item={name:'Spinat TK',quantity:300,unit:'g',inventory_id:'spinach'};
  setState({ingredientIdentities:[{source_name:'Spinat TK',inventory_id:'spinach',canonical_name:'Blattspinat, tiefgekühlt',resolution:'matched'}]});
  const before=JSON.stringify(item);
- assert.equal(display(item),'Blattspinat, tiefgekühlt');assert.equal(booking(item),'Spinat TK');
+ assert.equal(display(item),'Blattspinat, tiefgefroren');assert.equal(booking(item),'Spinat TK');
  assert.equal(JSON.stringify(item),before);
- assert.equal(instructions(['300 g Spinat TK erhitzen.'],[item])[0],'300 g Blattspinat, tiefgekühlt erhitzen.');
+ assert.equal(instructions(['300 g Spinat TK erhitzen.'],[item])[0],'300 g Blattspinat, tiefgefroren erhitzen.');
 });
 test('history follows confirmed fresh and frozen source, not current stock',()=>{
  assert.equal(display({name:'Spinat'},{name:'Babyspinat frisch',frozen:false}),'Blattspinat, frisch');
- assert.equal(display({name:'Spinat'},{name:'Blattspinat TK',frozen:true}),'Blattspinat, tiefgekühlt');
+ assert.equal(display({name:'Spinat'},{name:'Blattspinat TK',frozen:true}),'Blattspinat, tiefgefroren');
  assert.equal(display({name:'Spinat'}),'Blattspinat, Zustand offen');
 });
 test('catalogue refresh applies new matches; ambiguous names are not guessed',()=>{
