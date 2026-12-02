@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   live-sport:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -46,9 +46,9 @@ jobs:
           fi
       - name: Install browser test dependencies
         run: |
-          npm init -y >/dev/null 2>&1
-          npm install playwright@1.48.2 >/dev/null 2>&1
-          npx playwright install --with-deps chromium webkit >/dev/null 2>&1
+          npm init -y
+          npm install --no-audit --no-fund --no-save playwright@1.48.2
+          npx playwright install --with-deps chromium webkit
       - name: Visual sport history on PR checkout in Chromium and WebKit
         if: github.event_name == 'pull_request'
         run: node tests/sport-visible-history-20261020.cjs
