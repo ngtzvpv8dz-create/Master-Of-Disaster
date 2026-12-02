@@ -929,7 +929,10 @@
       }
       // Same product + same shop window: combine the shortfall into the
       // existing purchase line, including the checkout quantity.
-      const sameUnit=candidates.find(entry=>entry.unit===unit);
+      const sameUnit=candidates.find(entry=>entry.unit===unit&&!(food.extraShoppingDays||[]).some(extra=>{
+        const date=String(extra.shopping_date||'');
+        return date>entry.shopDate&&date<=String(row.buyFrom||todayIso());
+      }));
       if(sameUnit){
         const target=sameUnit.row;
         target.checkoutOverrideQuantity=(target.checkoutOverrideQuantity??Number(target.general.quantity))+uncovered;
