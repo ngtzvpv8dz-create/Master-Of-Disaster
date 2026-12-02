@@ -2,12 +2,14 @@ name: Sport Live GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   live-sport:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -15,36 +17,43 @@ jobs:
         with:
           node-version: '20'
       - name: Wait for live published Sport bundle
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
           base="https://ngtzvpv8dz-create.github.io/Master-Of-Disaster"
           ready=0
+          # Compare the deployed bytes with the checked-out release, not historical cache labels.
+          files=(sport-v626.js sport-circuit-v682.js area-runtime-v609.js index.html)
           for retry in {1..24}; do
-            if curl -fsSL --max-time 18 "$base/sport-v626.js?ci=$GITHUB_SHA-$retry" -o /tmp/sport-live.js \
-              && curl -fsSL --max-time 18 "$base/area-runtime-v609.js?ci=$GITHUB_SHA-$retry" -o /tmp/area-live.js \
-              && curl -fsSL --max-time 18 "$base/index.html?ci=$GITHUB_SHA-$retry" -o /tmp/index-live.html \
-              && grep -Fq 'bindMultiPeoplePickers(root);' /tmp/sport-live.js \
-              && grep -Fq 'Kurse & Aktivitäten bearbeiten' /tmp/sport-live.js \
-              && grep -Fq '847-history-edit-verified' /tmp/area-live.js \
-              && grep -Fq '847-history-edit-verified' /tmp/index-live.html; then
-              ready=1
-              echo "LIVE GitHub Pages delivers verified sport code"
+            ready=1
+            for file in "${files[@]}"; do
+              if ! curl -fsSL --max-time 18 "$base/$file?ci=$GITHUB_SHA-$retry" -o "/tmp/sport-live-$file" || ! cmp -s "$file" "/tmp/sport-live-$file"; then
+                echo "Waiting for current published $file (try $retry)"
+                ready=0
+                break
+              fi
+            done
+            if [ "$ready" = 1 ]; then
+              echo "LIVE GitHub Pages serves the current Sport and loader files"
               break
             fi
-            echo "Live deployment not yet updated (try $retry)"
             sleep 12
           done
           if [ "$ready" != 1 ]; then
-            echo "::error::Live GitHub Pages is not serving the checked sport version"
+            echo "::error::Published Sport bundle does not match checked-out release"
             exit 1
           fi
       - name: Install browser test dependencies
         run: |
-          npm init -y >/dev/null 2>&1
-          npm install playwright@1.48.2 >/dev/null 2>&1
-          npx playwright install --with-deps chromium webkit >/dev/null 2>&1
+          npm init -y
+          npm install --no-audit --no-fund --no-save playwright@1.48.2
+          npx playwright install --with-deps chromium webkit
+      - name: Visual sport history on PR checkout in Chromium and WebKit
+        if: github.event_name == 'pull_request'
+        run: node tests/sport-visible-history-20261020.cjs
       - name: Visual sport history on published site in Chromium and WebKit
+        if: github.event_name != 'pull_request'
         env:
           SPORT_TEST_BASE_URL: https://ngtzvpv8dz-create.github.io/Master-Of-Disaster
         run: node tests/sport-visible-history-20261020.cjs
