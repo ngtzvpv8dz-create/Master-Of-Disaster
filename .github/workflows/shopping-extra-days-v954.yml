@@ -1,0 +1,16 @@
+name: Shopping extra dates regression V954
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  extra-shopping-date-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check food-v544.js
+      - run: node --check shopping-v678.js
+      - run: node tests/shopping-extra-days-v954.test.cjs
