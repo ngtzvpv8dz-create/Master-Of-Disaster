@@ -6,7 +6,7 @@
   'use strict';
   if(window.__modFoodV544)return;
 
-  const VERSION='V947';
+  const VERSION='V955';
   const ROOT_ID='modFoodV544';
   const BODY_CLASS='mod-food-v544';
   const SURFACE_CLASS='mod-food-surface-v544';
@@ -200,7 +200,7 @@
     if(source&&/^(?:baby)?(?:blatt)?spinat(?:[ ,].*)?$/i.test(original)){
       const evidence=String(source.name||'')+' '+String(source.label||'');
       if(/spinat/i.test(evidence)){
-        if(source.frozen===true||/\b(?:tk|tiefgekühlt|tiefgefroren)\b/i.test(evidence))return 'Blattspinat, tiefgekühlt';
+        if(source.frozen===true||/\b(?:tk|tiefgekühlt|tiefgefroren)\b/i.test(evidence))return 'Blattspinat, tiefgefroren';
         if(/\b(?:frisch|babyspinat)\b/i.test(evidence))return 'Blattspinat, frisch';
       }
     }
@@ -258,7 +258,7 @@
     // catalogue snapshot used an older spelling.
     const spinachEvidence=original+' '+String(item?.label||'');
     if(/^(?:(?:tk[- ]?)?(?:baby)?(?:blatt)?spinat|spinat)(?:[ ,].*)?$/i.test(original)){
-      if(/\b(?:tk|tiefgekühlt|tiefgefroren)\b/i.test(spinachEvidence)||/^tk[- ]?blattspinat/i.test(original))return 'Blattspinat, tiefgekühlt';
+      if(/\b(?:tk|tiefgekühlt|tiefgefroren)\b/i.test(spinachEvidence)||/^tk[- ]?blattspinat/i.test(original))return 'Blattspinat, tiefgefroren';
       if(/\bfrisch\b|babyspinat/i.test(spinachEvidence))return 'Blattspinat, frisch';
     }
     if(specific?.canonical_name)return String(specific.canonical_name);
@@ -271,7 +271,7 @@
     let canonical=String(found?.canonical_name||original);
     if(/^eier größe [ml]$/i.test(original))return 'Hühnereier, '+original.slice(5);
     if(/^mango \(essbar\)$/i.test(original))return 'Mango, frisch';
-    if(/^(?:tk[- ](?:blatt)?spinat|(?:blatt)?spinat[, ]+(?:tk|tiefgekühlt|tiefgefroren))$/i.test(original))return 'Blattspinat, tiefgekühlt';
+    if(/^(?:tk[- ](?:blatt)?spinat|(?:blatt)?spinat[, ]+(?:tk|tiefgekühlt|tiefgefroren))$/i.test(original))return 'Blattspinat, tiefgefroren';
     if(/^(?:babyspinat frisch|(?:blatt)?spinat[, ]+frisch)$/i.test(original))return 'Blattspinat, frisch';
     if(/^(?:spinat|blattspinat)$/i.test(original))return 'Blattspinat, Zustand offen';
     if(found?.resolution==='family_only'){
@@ -1238,8 +1238,17 @@
     quantities.set(id,Math.max(0,(Number(quantities.get(id))||0)-inStockUnit));
   }
 
+  function fullyPrebookedIngredient(item){
+    const parts=Array.isArray(item?.allocation_override)?item.allocation_override:[];
+    const wanted=Number(item?.quantity);
+    return wanted>0&&parts.length>0&&parts.every(p=>p?.prebooked===true
+      &&Number.isFinite(Number(p.quantity))&&Number(p.quantity)>0
+      &&String(p.unit||'').trim()===String(item.unit||'').trim())
+      &&Math.abs(parts.reduce((sum,p)=>sum+Number(p.quantity),0)-wanted)<.001;
+  }
+
   function reserveFamilyAllocation(allocation,quantities){
-    if(!allocation||!quantities)return;
+    if(!allocation||!quantities||allocation.prebooked===true)return;
     for(const part of allocation.allocations||[]){
       const stock=(state?.inventory||[]).find(row=>String(row.id)===String(part.inventoryId));
       if(!stock)continue;
@@ -1280,7 +1289,7 @@
       return {inventoryId,label,quantity,unit,frozen,lotId,productId,manual:true};
     }).filter(Boolean);
     if(!allocations.length)return null;
-    return {allocations,remaining:0,manual:true};
+    return {allocations,remaining:0,manual:true,prebooked:fullyPrebookedIngredient(item)};
   }
 
   function mealIngredientContext(ingredientId){
@@ -1293,7 +1302,7 @@
   }
 
   function editableAllocationContext(item){
-    if(!item?.id)return null;
+    if(!item?.id||fullyPrebookedIngredient(item))return null;
     const context=mealIngredientContext(item.id);
     if(!context)return null;
     if(normalizedStatus(context.meal.status)!=='planned'||context.meal.inventory_booked_at)return null;
@@ -3598,6 +3607,7 @@
     data.meals
       .filter(meal=>meal.meal_date>=todayIso()&&meal.meal_date<=planningHorizonIso()&&normalizedStatus(meal.status)==='planned')
       .forEach(meal=>(meal.ingredients||[]).forEach(item=>{
+        if(fullyPrebookedIngredient(item))return;
         const quantity=num(item.quantity);
         if(quantity===null||quantity<=0)return;
         if((meal.leftover_id||meal.source_meal_id)&&item.eaten_only_extra!==true)return;
@@ -6325,7 +6335,7 @@
         &&String(meal.meal_date||'')>=freezerWindowStart
         &&String(meal.meal_date||'')<=freezerWindowEnd)
       .flatMap(meal=>(meal.ingredients||[])
-        .filter(ingredient=>ingredient.inventory_id&&Number(ingredient.quantity)>0
+        .filter(ingredient=>!fullyPrebookedIngredient(ingredient)&&ingredient.inventory_id&&Number(ingredient.quantity)>0
           &&['g','kg','stück','stk','stk.','scheibe','scheiben'].includes(String(ingredient.unit||'').trim().toLocaleLowerCase('de-DE')))
         .map(ingredient=>({
           inventory_id:String(ingredient.inventory_id),
@@ -6340,7 +6350,7 @@
       .filter(meal=>normalizedStatus(meal.status)==='planned'
         &&String(meal.meal_date||'')>=todayIso())
       .flatMap(meal=>(meal.ingredients||[])
-        .filter(ingredient=>Number(ingredient.quantity)>0
+        .filter(ingredient=>!fullyPrebookedIngredient(ingredient)&&Number(ingredient.quantity)>0
           &&String(ingredient.name||ingredient.label||'').trim())
         .map(ingredient=>({
           name:String(ingredient.name||ingredient.label||'').trim(),
