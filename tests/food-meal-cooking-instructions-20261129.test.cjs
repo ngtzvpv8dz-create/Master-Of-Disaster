@@ -10,7 +10,7 @@ const range=(start,end)=>{
   return src.slice(a,b);
 };
 const amounts=range('  function recipeInstructionAmounts(','  function canonicalInstructionText(');
-const cooking=range('  function sameIngredientComposition(','  function recipePresentation(');
+const cooking=range('  function cookingNameKey(','  function recipePresentation(');
 const recipeInstructionsLine=src.split('\n').find(line=>line.includes('const recipeInstructions='));
 assert.ok(recipeInstructionsLine);
 const {mealCookingPlan,standaloneCookingMarkup,storedCookingSteps}=new Function(
@@ -51,10 +51,12 @@ test('free snack and leftover portion render their own steps without the recipe 
   const leftover=standaloneCookingMarkup({status:'planned',ingredients:[],cooking_instructions_override:{text:'Portion gekühlt lagern.\nIm Topf vollständig erhitzen.',ingredients:[]}});
   assert.match(leftover,/<li>Im Topf vollständig erhitzen\.<\/li>/);
 });
-test('standalone stale instructions warn instead of mentioning removed foods',()=>{
+test('standalone stale instructions remain clearly marked as an unapproved draft',()=>{
   const html=standaloneCookingMarkup({status:'planned',ingredients:items.slice(0,1),cooking_instructions_override:override});
-  assert.match(html,/noch anpassen/);
-  assert.doesNotMatch(html,/Tomaten schneiden/);
+  assert.match(html,/Zubereitungsentwurf prüfen/);
+  assert.match(html,/nicht als fertige Anleitung verwenden/);
+  assert.match(html,/Tomaten schneiden/);
+  assert.match(html,/aria-label="Nicht freigegebener Zubereitungsentwurf"/);
 });
 test('completed meals can display recorded instructions; markup escapes text',()=>{
   const html=standaloneCookingMarkup({status:'completed',ingredients:[],cooking_instructions_override:['<script>test</script>']});

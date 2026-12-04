@@ -216,3 +216,20 @@ test('Verified frozen portions stay reserved for their linked meal; no earlier p
  data.freezer.push({...data.freezer[1]});
  assert.deepEqual(deriveShopping(data),gaps);
 });
+
+
+test('Frozen chicken dumplings are separable pieces, not a solid meat block',()=>{
+  const dumplings=stock('dumplings','Gyoza Kimchi & Hähnchen TK','Gefüllte Teigwaren',300);
+  const item={id:'snack-dumplings',name:dumplings.name,quantity:170,unit:'g',inventory_id:dumplings.id,explicit_stock_selection:true};
+  const pack={id:'pack',inventory_id:dumplings.id,purchased_on:'2026-11-13',
+    package_quantity:300,package_unit:'g',unopened_packages:1,
+    opened_remaining_quantity:null,storage_location:'freezer'};
+  setState({inventory:[dumplings],lots:[pack],products:[],freezer:[],meals:[]});
+  const result=familyAllocationForItem(item);
+  assert.equal(result.remaining,0);
+  assert.equal(result.allocations.length,1);
+  assert.equal(result.allocations[0].quantity,170);
+  assert.equal(result.allocations[0].lotId,'pack');
+  assert.equal(result.allocations[0].frozen,true);
+  assert.equal(dumplings.quantity,300);
+});
