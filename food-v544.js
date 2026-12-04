@@ -528,6 +528,9 @@
   };
   const familyFrozenFirstFor=item=>{
     const text=familyText((item?.name||'')+' '+(item?.family_name||'')+' '+(item?.catalog_family_name||''));
+    // Individually removable frozen filled pasta is not a solid raw meat block.
+    // The filling (e.g. chicken) does not determine package divisibility.
+    if(/gefüllte teigwaren|gyoza|mandu|dumpling|teigtaschen/.test(text))return false;
     return [
       'hähnchen','huhn','hackfleisch','hack','rind','schwein','pute','fleisch'
     ].some(token=>text.includes(token));
@@ -1635,35 +1638,96 @@
     return {prep,fresh};
   }
 
-  // A changed ingredient set is a new culinary task, not a numeric rewrite.
-  // Never display stale cooking instructions as if they were valid.
+  // Stable meal ingredient UUIDs are cooking positions. Never use array indices:
+  // reordering and adding/removing a row must not retarget a cooking instruction.
+  // Legacy recipe text is bound only when the old name is unambiguous. A real
+  // substitution remains a draft until its method and cooking time are reviewed.
+  function cookingNameKey(item){
+    const raw=ingredientName(item).toLocaleLowerCase('de-DE').trim();
+    const aliases={
+      'sushi-reis':'sushireis',
+      'tomatenketchup':'ketchup',
+      'toastbrot, weiß':'toastbrot',
+      'mais-tortillas':'mais tortillas',
+      'esn isoclear whey protein isolate cactus fruit':'esn isoclear whey protein isolate'
+    };
+    return aliases[raw]||raw;
+  }
+  function cookingUnitKey(item){
+    return String(item?.unit||'').trim().toLocaleLowerCase('de-DE');
+  }
+  function cookingPositionKey(item){
+    return cookingNameKey(item)+'\u0000'+cookingUnitKey(item);
+  }
   function sameIngredientComposition(a,b){
-    const keys=items=>(items||[]).map(item=>ingredientName(item).toLocaleLowerCase('de-DE')+'\u0000'+String(item.unit||'').trim().toLocaleLowerCase('de-DE')).sort();
+    const keys=items=>(items||[]).map(cookingPositionKey).sort();
     return JSON.stringify(keys(a))===JSON.stringify(keys(b));
   }
   function storedCookingSteps(override){
     if(Array.isArray(override))return override.filter(step=>typeof step==='string').flatMap(step=>recipeInstructions({instructions:step}));
     return typeof override?.text==='string'?recipeInstructions({instructions:override.text}):[];
   }
+  function cookingPositionPlan(steps,baseItems,items,stableSnapshot=false){
+    const before=Array.isArray(baseItems)?baseItems:[];
+    const after=Array.isArray(items)?items:[];
+    const id=item=>String(item?.id||'');
+    const uniqueIds=rows=>rows.every(item=>id(item))&&new Set(rows.map(id)).size===rows.length;
+    const stable=stableSnapshot&&uniqueIds(before)&&uniqueIds(after);
+    const byId=new Map(after.map(item=>[id(item),item]));
+    const pairs=[];
+    for(const old of before){
+      // A template has different IDs from its planned meal; only fall back to
+      // unique culinary names in legacy templates, never to positional guesses.
+      const key=cookingPositionKey(old);
+      const matching=stable?[byId.get(id(old))].filter(Boolean):after.filter(item=>cookingPositionKey(item)===key);
+      if(matching.length===1&&(stable||before.filter(item=>cookingPositionKey(item)===key).length===1)){
+        pairs.push({old,current:matching[0]});
+      }
+    }
+    const pending=stable
+      ?pairs.length!==before.length||pairs.length!==after.length||pairs.some(pair=>cookingPositionKey(pair.old)!==cookingPositionKey(pair.current))
+      :!sameIngredientComposition(before,after);
+    // Quantity rules only bind a unique old name/unit. No ambiguity or unit
+    // conversion is silently resolved. Render replacements simultaneously.
+    const normalized=item=>ingredientName(item).toLocaleLowerCase('de-DE');
+    const uniquePairs=pairs.filter(pair=>before.filter(item=>normalized(item)===normalized(pair.old)).length===1);
+    const sameUnits=uniquePairs.filter(pair=>cookingUnitKey(pair.old)===cookingUnitKey(pair.current));
+    const adjusted=recipeInstructionAmounts(steps,sameUnits.map(pair=>pair.old),sameUnits.map(pair=>({...pair.current,name:ingredientName(pair.old)})));
+    const references=new Map(uniquePairs.filter(pair=>normalized(pair.old)!==normalized(pair.current))
+      .map(pair=>[normalized(pair.old),pair]));
+    const escapeRegExp=value=>Array.from(String(value)).map(ch=>'\\^$.*+?()[]{}|'.includes(ch)?'\\'+ch:ch).join('');
+    const names=[...references.keys()].filter(Boolean).sort((a,b)=>b.length-a.length);
+    const pattern=names.length?new RegExp('(?<![\\p{L}\\p{N},-])(?:'+names.map(escapeRegExp).join('|')+')(?![\\p{L}\\p{N},-])','giu'):null;
+    const draft=adjusted.map(step=>pattern?String(step).replace(pattern,match=>{
+      const pair=references.get(match.toLocaleLowerCase('de-DE'));
+      return pair?ingredientName(pair.current):match;
+    }):String(step));
+    return {pending,steps:pending?[]:draft,draft};
+  }
   function mealCookingPlan(recipe,items,override){
     const saved=storedCookingSteps(override);
-    // Legacy meal-specific arrays are actual authored instructions, not the
-    // recipe template. Planned entries are migrated to a composition snapshot.
+    // The snapshot is authored text plus stable ingredient references, not an
+    // independent recipe. Keep the text as a marked draft if review is needed.
+    const snapshot=Array.isArray(override?.ingredients)?override.ingredients:null;
     const base=saved.length
-      ?{steps:saved,items:Array.isArray(override?.ingredients)?override.ingredients:items}
+      ?{steps:saved,items:snapshot||items}
       :{steps:spiceInstructionsByTaste(recipeInstructions(recipe)),items:recipe.food_recipe_ingredients||recipe.ingredients||[]};
-    const pending=!sameIngredientComposition(base.items,items);
-    return {pending,steps:pending?[]:recipeInstructionAmounts(base.steps,base.items,items),draft:pending?base.steps:recipeInstructionAmounts(base.steps,base.items,items)};
+    return cookingPositionPlan(base.steps,base.items,items,Boolean(saved.length&&snapshot));
+  }
+  function cookingReviewMarkup(plan){
+    return '<p role="status">Zutaten geändert: Zubereitungsentwurf prüfen. Noch nicht freigegeben.</p>'+
+      (plan.draft?.length?'<div aria-label="Nicht freigegebener Zubereitungsentwurf"><strong>Entwurf (nicht als fertige Anleitung verwenden)</strong><ol>'+plan.draft.map(step=>'<li>'+esc(step)+'</li>').join('')+'</ol></div>':'');
   }
   function standaloneCookingMarkup(meal){
     const saved=storedCookingSteps(meal.cooking_instructions_override);
     const snapshot=meal.cooking_instructions_override?.ingredients;
     const items=meal.ingredients||[];
-    const pending=normalizedStatus(meal.status)==='planned'&&Array.isArray(snapshot)&&!sameIngredientComposition(snapshot,items);
-    const steps=Array.isArray(snapshot)?recipeInstructionAmounts(saved,snapshot,items):saved;
-    if(!steps.length&&!pending)return '';
+    const plan=normalizedStatus(meal.status)==='planned'&&Array.isArray(snapshot)
+      ?cookingPositionPlan(saved,snapshot,items,true):null;
+    const steps=plan?plan.steps:Array.isArray(snapshot)?recipeInstructionAmounts(saved,snapshot,items):saved;
+    if(!steps.length&&!plan?.pending)return '';
     return '<div class="food-recipe-detail-block-v572"><strong>Zubereitung</strong>'+
-      (pending?'<p role="status">Zubereitung für die geänderten Zutaten noch anpassen.</p>':
+      (plan?.pending?cookingReviewMarkup(plan):
         '<ol>'+canonicalInstructionText(steps,items).map(step=>'<li>'+esc(step)+'</li>').join('')+'</ol>')+'</div>';
   }
   function recipePresentation(recipe,expanded,itemsOverride=null,servingsOverride=null,ingredientGroups=null,allocationMap=null,preparedMeal=null,showStoredNutrition=true,prepMealId=null,cookingOverride=null){
@@ -1683,7 +1747,7 @@
     ].filter(Boolean).join(' · '):'';
     const ingredientBlocks=preparedMeal?preparedIngredientListMarkup(preparedMeal):'<div class="food-recipe-detail-block-v572"><strong>Zutaten für '+esc(portionLabel(servings))+'</strong>'+ingredientListMarkup(items,allocationMap,prepMealId)+'</div>';
     const details=expanded
-      ?'<div class="food-recipe-details-v572">'+ingredientBlocks+'<div class="food-recipe-detail-block-v572"><strong>Zubereitung</strong>'+(plan?.pending?'<p role="status">Zubereitung für die geänderten Zutaten noch anpassen.</p>':instructions.length?'<ol>'+instructions.map(step=>'<li>'+esc(step)+'</li>').join('')+'</ol>':'<p>Noch keine Zubereitung hinterlegt.</p>')+'</div>'+(recipe.description?'<p class="food-recipe-note-v572">'+esc(recipe.description)+'</p>':'')+'</div>'
+      ?'<div class="food-recipe-details-v572">'+ingredientBlocks+'<div class="food-recipe-detail-block-v572"><strong>Zubereitung</strong>'+(plan?.pending?cookingReviewMarkup(plan):instructions.length?'<ol>'+instructions.map(step=>'<li>'+esc(step)+'</li>').join('')+'</ol>':'<p>Noch keine Zubereitung hinterlegt.</p>')+'</div>'+(recipe.description?'<p class="food-recipe-note-v572">'+esc(recipe.description)+'</p>':'')+'</div>'
       :'';
     const meta=[portionLabel(servings),recipe.prep_minutes?recipe.prep_minutes+' Min.':null,nutrition||null].filter(Boolean).join(' · ');
     return {details,meta};
