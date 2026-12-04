@@ -28,7 +28,26 @@ source=source.replace(anchor,'    checkShopping,__test:{recipeInstructionAmounts
       for(const step of plan.steps){const li=document.createElement('li');li.textContent=step;list.appendChild(li);}
       target.appendChild(list);
       const override={text:'1. 108 g Tomaten schneiden.',ingredients:[changed[0]]};
+      const zucchini={id:'veg',name:'Zucchini',quantity:100,unit:'g'};
+      const salt={id:'salt',name:'Salz',quantity:null,unit:'nach Belieben'};
+      const original={text:'1. 100 g Zucchini würfeln.\n2. Mit Salz würzen.',ingredients:[zucchini,salt]};
+      const carrot={...zucchini,name:'Möhren',quantity:120};
+      const swap=t.mealCookingPlan(recipe,[salt,carrot],original);
+      const rice={id:'rice',name:'Sushi-Reis',quantity:60,unit:'g'};
+      const ricePlan=t.mealCookingPlan(recipe,[{...rice,name:'Sushireis',quantity:75}],{text:'60 g Sushi-Reis garen.',ingredients:[rice]});
+      const newRow=t.mealCookingPlan(recipe,[{...zucchini,id:'new-id'},salt],original);
+      const unitChange=t.mealCookingPlan(recipe,[{...zucchini,unit:'Stück',quantity:1},salt],original);
+      const removed=t.mealCookingPlan(recipe,[salt],original);
+      const added=t.mealCookingPlan(recipe,[zucchini,salt,{id:'oil',name:'Rapsöl',quantity:5,unit:'g'}],original);
+      const preview=t.recipePresentation(recipe,true,[salt,carrot],1,null,null,null,false,null,original).details;
       return {
+        stableSwapDraft:swap.pending&&swap.draft[0]==='120 g Möhren würfeln.'&&swap.draft[1]==='Mit Salz würzen.',
+        noOrderGuess:newRow.pending&&newRow.draft[0]==='100 g Zucchini würfeln.',
+        aliasKeepsSteps:!ricePlan.pending&&ricePlan.steps[0]==='75 g Sushireis garen.',
+        unitChangeNeedsReview:unitChange.pending,
+        addedNeedsReview:added.pending&&added.draft.length===2,
+        removedNeedsReview:removed.pending&&removed.draft.length===2,
+        draftVisible:preview.includes('Zubereitungsentwurf prüfen')&&preview.includes('120 g Möhren würfeln.')&&preview.includes('Mit Salz würzen.'),
         quantities:plan.steps[0]==='108 g Tomaten schneiden.'&&plan.steps[1]==='2 Eier kochen.',
         remove:t.mealCookingPlan(recipe,[tomato],null).pending,
         add:t.mealCookingPlan(recipe,[...changed,{name:'Senf',quantity:16,unit:'g'}],null).pending,
