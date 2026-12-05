@@ -116,8 +116,14 @@
     if(/^schnittkase(?: frisch)?$/.test(n))return 'Schnittkäse';
     if(/^gouda light(?: jung)?(?: mild)?(?: in scheiben)?$/.test(n))return 'Gouda Light jung in Scheiben';
     if(/^vollkornbrot(?: frisch)?$/.test(n))return 'Vollkornbrot';
+    if(/^(?:toastbrot vollkorn|vollkorntoast)$/.test(n))return 'Toastbrot, Vollkorn';
+    if(/^tofu natur$/.test(n))return 'Tofu, Natur';
+    if(/^(?:tofu gerauchert|rauchertofu)$/.test(n))return 'Tofu, geräuchert';
+    if(/^tofu mariniert$/.test(n))return 'Tofu, mariniert';
+    if(/^(?:zwiebeln?|speisezwiebeln?|zwiebeln? frisch)$/.test(n))return 'Zwiebeln, frisch';
+    if(/^(?:zwiebeln?|zwiebelwurfel|elo frost zwiebelwurfel) (?:tk(?: gewurfelt)?|tiefgefroren|tiefgekuhlt)$/.test(n))return 'Zwiebeln, tiefgefroren';
     if(/^mozzarella(?: light| leicht)?$/.test(n))return 'Mozzarella Light';
-    if(/^karotten(?: rohkost| warm| roh| frisch)?$/.test(n))return 'Karotten (frisch)';
+    if(/^(?:karotten(?: mohren)?|mohren)(?: rohkost| warm| roh| frisch)?$/.test(n))return 'Möhren, frisch';
     if(/^(?:mais(?: abgetropft| dose| konserve)?|sonnenmais konserve)$/.test(n))return 'Mais, Konserve';
     if(/^(?:tortilla wraps vollkorn|wraps vollkorn|vollkorn wraps)$/.test(n))return 'Wraps, Vollkorn';
     if(/^(?:karotten wraps(?: edeka herzstucke)?|wraps karotte)$/.test(n))return 'Wraps, Karotte';
@@ -147,8 +153,9 @@
     if(/^(?:tk (?:blattspinat|spinat)|(?:blattspinat|spinat) (?:tk|tiefgekuhlt|tiefkuhl|gefroren|tiefgefroren))(?: monatsreserve)?$/.test(n))return 'Blattspinat, tiefgekühlt';
     if(/^(?:blattspinat|spinat) frisch$/.test(n))return 'Blattspinat, frisch';
     if(/^tomaten(?: warm| roh| frisch)?$/.test(n))return 'Tomaten (frisch)';
-    if(/^paprika roh$/.test(n))return 'Paprika (frisch)';
-    if(/^paprika bunt$/.test(n))return 'Paprika bunt (frisch)';
+    if(/^paprika (?:roh|frisch)$/.test(n))return 'Paprika, frisch';
+    if(/^paprika bunt$/.test(n))return 'Paprika, bunt, frisch';
+    if(/^(?:tk paprika|paprika tk|paprika tiefgefroren|paprika tiefgekuhlt)$/.test(n))return 'Paprika, tiefgefroren';
     if(/^senf$/.test(n))return 'Senf (scharf)';
     return String(value||'').trim();
   }
@@ -468,9 +475,10 @@
     if(missing<=0||!unit)return '';
     const stocks=(state.food?.inventory||[]).filter(s=>s.is_active!==false);
     const targetFamily=familyText(item.label||'');
-    const candidates=stocks.filter(stock=>item.inventory_id
+    const candidateIds=new Set((item.purchaseInventoryIds||[]).map(String));
+    const candidates=stocks.filter(stock=>candidateIds.has(String(stock.id))||(item.inventory_id
       ?String(stock.id||'')===String(item.inventory_id)
-      :familyText(stock.family_name||'')===targetFamily);
+      :familyText(stock.family_name||'')===targetFamily));
     if(!candidates.length)return '';
     const matches=[];
     for(const stock of candidates){
@@ -479,9 +487,12 @@
         let displayUnit=unit;
         if(String(product.package_unit||'').trim().toLocaleLowerCase('de-DE')===unit.toLocaleLowerCase('de-DE'))
           perPack=Number(product.package_quantity)||0;
-        else if(unit==='Stück'){
-          perPack=Number(product.servings_per_package)||0;
-          displayUnit='Stück';
+        else if(unit==='Stück'||unit==='Scheiben'||unit==='Scheibe'){
+          if(unit==='Stück'||/scheibe/i.test(String(product.serving_unit||'')))perPack=Number(product.servings_per_package)||0;
+          displayUnit=unit==='Stück'?'Stück':'Scheiben';
+        }
+        else if(unit==='g'&&/^(?:lauch|frühlings)zwiebeln?$/i.test(String(item.label||''))&&product.package_unit==='Bund'){
+          return 'Packungsvorschlag: 1 Bund (tatsächliches Gewicht prüfen)';
         }
         if(!Number.isFinite(perPack)||perPack<=0)continue;
         matches.push({product,perPack,displayUnit,stockAmount:Number(stock.quantity)||0});
@@ -560,8 +571,8 @@
         section:inCart?'cart':(delayed?'later':'now'),inCart,
         primary:(item.stockUnverified?'Bestand prüfen · ggf. kaufen ':'Kaufen ')
           +fmtQty(buyQuantity,buyUnit)+(skyrPack?' ('+skyrPack.packs+' Becher)':''),
-        currentStock:'Aktuell im Vorrat '+fmtQty(currentAvailable,item.unit),
-        nextUseDate:firstUpcomingUse,packHint:packSuggestion,
+        currentStock:item.presenceOnly?(item.stockUnverified?'Bestand prüfen':'Nicht im Vorrat nachgewiesen'):'Aktuell im Vorrat '+fmtQty(currentAvailable,item.unit),
+        nextUseDate:firstUpcomingUse,nextUseQuantity:(item.uses||[]).filter(use=>use.date===firstUpcomingUse).reduce((sum,use)=>sum+(Number(use.quantity)||0),0),nextUseUnit:item.unit,packHint:packSuggestion,presenceOnly:item.presenceOnly===true,
         secondary:(usePlan?'Rezeptbedarf:\n'+usePlan.replace(/ · /g,'\n'):'Planbedarf: '+fmtQty(item.required,item.unit))
           +(tomatoStockDetail?'\nVorhandene Tomatensorten:\n'+tomatoStockDetail:'')
           +(reservedNote?'\n'+reservedNote.trim():'')+(packSuggestion?'\n'+packSuggestion:''),
@@ -594,6 +605,10 @@
       let secondary='';
       let foodAction=null;
       let flags={converted:false,unitMismatch:false};
+      // A seasoning pack is a presence request, not a conversion from grams to packs.
+      if(!inCart&&(!unit||/^(?:packung|glas|dose|päckchen)$/i.test(unit))&&(required===null||required<=1)
+        &&window.__modFoodV544?.seasoningByTaste?.({name:item.label,unit:'nach Belieben',quantity:null})
+        &&ingredientStockInfo(item.label,'',inventory,inventoryByName).available>0)return;
 
       if(required!==null&&required>0&&unit){
         const info=ingredientStockInfo(item.label,unit,inventory,inventoryByName);
@@ -695,7 +710,7 @@
       if(/^esn isoclear fresh cherry$/.test(n))return 'isoclear_fresh_cherry';
       if(/^hokkaido kurbis (?:tk|tiefgekuhlt)$/.test(n))return 'frozen_hokkaido';
       if(/mager.*(?:rinderhack|hackfleisch)|rinderhack.*mager|rinderhack.*5|rinderhack.*light/.test(n))return 'lean_beef_mince';
-      if(/^karotten(?: frisch| warm| roh| rohkost)?$/.test(n))return 'carrots';
+      if(/^(?:karotten(?: mohren)?|mohren)(?: frisch| warm| roh| rohkost)?$/.test(n))return 'carrots';
       if(/^naturjoghurt/.test(n))return 'plain_yogurt';
       if(/^frischkase(?: leicht)?$/.test(n))return 'cream_cheese';
       if(/^joghurt griechischer art/.test(n))return 'greek_yogurt_2pct';
@@ -706,6 +721,7 @@
       if(/^(?:tk (?:blattspinat|spinat)|(?:blattspinat|spinat) (?:tk|tiefgekuhlt|tiefkuhl|gefroren|tiefgefroren))(?: monatsreserve)?$/.test(n))return 'frozen_spinach';
       if(/^(?:blattspinat|spinat) frisch$/.test(n))return 'fresh_spinach';
       if(/^vollkornbrot(?: frisch| geschnitten abgepackt)?$|^roggen vollkornbrot$/.test(n))return 'wholegrain_bread';
+      if(/^(?:toastbrot vollkorn|vollkorntoast)$/.test(n))return 'wholegrain_toast';
       if(/^zucchini(?: frisch)?$/.test(n))return 'zucchini';
       if(/^magerquark/.test(n))return 'quark';
       if(/^aubergine(?:n)?$/.test(n))return 'aubergine';
@@ -764,21 +780,38 @@
       const family=shoppingFamily(shoppingFamilyLabel(use.name));
       if(!family)return;
       if(!firstRecipeUseByFamily.has(family))firstRecipeUseByFamily.set(family,[]);
-      firstRecipeUseByFamily.get(family).push(date);
+      firstRecipeUseByFamily.get(family).push({...use,date});
     });
-    firstRecipeUseByFamily.forEach(dates=>dates.sort());
+    firstRecipeUseByFamily.forEach(uses=>uses.sort((a,b)=>a.date.localeCompare(b.date)));
     rows.filter(row=>row.source==='general'
         &&row.general?.source!=='manual'
         &&row.category!=='Haushalt'&&row.category!=='Drogerie'
         &&row.category!=='Technik')
       .forEach(row=>{
         const family=shoppingFamily(row.label);
-        const useDates=firstRecipeUseByFamily.get(family)||[];
-        const shoppingDate=String(row.general?.needed_by||todayIso());
-        const next=useDates.find(date=>date>=shoppingDate);
-        if(next)row.nextUseDate=next;
-        else if(['now','later','cart'].includes(row.section)&&row.general?.source==='food-stockup'
-          &&useDates.length===0)row.unmatchedPlannedPurchase=true;
+        const uses=firstRecipeUseByFamily.get(family)||[];
+        const next=uses[0]?.date;
+        if(next){
+          row.nextUseDate=next;
+          const unit=String(row.general?.unit||'');
+          const dayUses=uses.filter(use=>use.date===next);
+          if(dayUses.every(use=>String(use.unit||'')===unit&&Number(use.quantity)>0)){
+            row.nextUseQuantity=dayUses.reduce((sum,use)=>sum+Number(use.quantity),0);
+            row.nextUseUnit=unit;
+          }
+        }else if(['now','later','cart'].includes(row.section)&&row.general?.source==='food-stockup')
+          row.unmatchedPlannedPurchase=true;
+        // Expired automatic stock-up dates must not force premature trips.
+        if(food.mealPlanVerified===true&&row.general?.source==='food-stockup'&&row.section==='now'
+          &&String(row.general.needed_by||'')<todayIso()){
+          const gaps=(food.gaps||[]).filter(gap=>shoppingFamily(shoppingFamilyLabel(gap.label))===family);
+          const dates=gaps.map(gap=>effectiveShoppingDate(gap.buyFrom)).filter(Boolean).sort();
+          if(dates.length&&dates[0]>todayIso()){
+            row.section='later';
+            row.buyFrom=dates[0];
+            row.neededDate=dates[0];
+          }
+        }
       });
     // Show the real inventory for scheduled purchases as well as recipe gaps.
     // Never fake a stock quantity when the only available unit is incompatible.
@@ -852,7 +885,7 @@
       const capacity=family?providerCapacity(row,family):null;
       return {row,family,capacity,remaining:capacity?.amount||0,
         unit:capacity?.unit||'',estimated:capacity?.estimated||false,
-        shopDate:effectiveShoppingDate(row.general?.needed_by)||todayIso()};
+        shopDate:row.buyFrom||effectiveShoppingDate(row.general?.needed_by)||todayIso()};
     });
     const dayDifference=(a,b)=>{
       const left=Date.parse(String(a)+'T12:00:00Z');
@@ -1014,16 +1047,9 @@
     if(row.flags?.unitMismatch)
       lines.push('⚠️ Packungsinhalt bzw. verfügbares Gewicht prüfen');
     const when=row.nextUseDate||(!row.general&&row.neededDate)||null;
-    // Temporary, explicitly dated snapshot for today's approved monthly basket.
-    // Preserve the live date fallback and never reuse yesterday's snapshot.
-    const todayNote=row.section==='now'&&row.general?.source==='food-stockup'
-      &&row.general?.needed_by===todayIso()
-      ?String(row.general.notes||'').split(/\r?\n/).find(line=>line.startsWith('Nächster Rezeptverbrauch: ')&&line.endsWith('Stand 25.11.2026)')):null;
-    if(todayNote){
-      const [next,through]=todayNote.split(' | ');
-      lines.push(next.replace('Nächster Rezeptverbrauch:','Nächster Bedarf:'));
-      if(through)lines.push(through.replace(' (Gesamtverbrauch, vor Bestandsabzug; Stand 25.11.2026)',' (vor Bestandsabzug)'));
-    }else if(when)lines.push('Nächster Bedarf: '+fmtDate(when));
+    if(when)lines.push('Nächster Bedarf: '+fmtDate(when)+(Number(row.nextUseQuantity)>0?' · '+fmtQty(row.nextUseQuantity,row.nextUseUnit):''));
+    if(row.presenceOnly)lines.push('Gewürz nach Belieben · Packungsgröße beim Kauf prüfen');
+    if(row.section==='later'&&row.buyFrom)lines.push('Einkauf ab '+fmtDate(row.buyFrom));
     if(row.general?.purchase_data?.measure_each_piece_gross_g===true){
       const count=Number(row.general.quantity)||0;
       const weights=Array.isArray(row.general.purchase_data.actual_piece_weights_g)
@@ -1201,12 +1227,8 @@
     const flag=product?.product_data?.freezer_suitable;
     if(flag===false)return '';
     const subject=[item?.label,product?.product_name,product?.variant].filter(Boolean).join(' ').toLocaleLowerCase('de-DE');
-    if(/(tiefgekühl|tiefkühl|\btk\b|gefriergetrocknet|eiswürfel)/i.test(subject))return '';
-    if(/(hähnchen|hühnchen|putenbrust|hackfleisch|rindfleisch|schweinefleisch|schweinefilet|rinderfilet|fleischfilet|lachsfilet|fischfilet|geflügel)/i.test(subject))return 'fleisch';
-    if(/(brot|brötchen|baguette|toast|wrap|tortilla|pita|fladenbrot|semmel|ciabatta|croissant|muffin|kuchen)/i.test(subject))return 'backwaren';
-    if(/(himbeer|heidelbeer|erdbeer|brombeer|johannisbeer|blaubeer|banane|mango|ananas)/i.test(subject))return 'obst';
-    if(/(brokkoli|blumenkohl|spinat|zucchini|paprika|erbsen|bohnen|karotten|möhren|kürbis|lauch|gemüsepfanne|asiagemüse|asia-gemüse|gemüsemix)/i.test(subject))return 'gemuese';
-    if(flag===true)return 'sonstige';
+    if(/(tiefgekühl|tiefkühl|tiefgefroren|\btk\b|gefriergetrocknet|eiswürfel|aufschnitt|wurst|teigtasche|gyoza|mandu|fertiggericht|konserve|gegart)/i.test(subject))return '';
+    if(/(hähnchenbrust|hühnchenbrust|putenbrust|hackfleisch|rinderhack|rindfleisch|schweinefleisch|schweinefilet|rinderfilet|fleischfilet|lachsfilet|fischfilet)/i.test(subject))return 'fleisch';
     return '';
   }
   function freezerUnit(unit){
@@ -1290,6 +1312,10 @@
       +'</div></details>';
   }
 
+  function checkoutReceiptIds(checkout){
+    return [...new Set([...(state.checkoutReceipts||[]).filter(link=>String(link.checkout_id||'')===String(checkout.id)).map(link=>String(link.finance_transaction_id||'')),String(checkout.finance_transaction_id||'')].filter(Boolean))];
+  }
+
   function purchasedMarkup(){
     const checkouts=state.checkouts||[];
     const money=value=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(Number(value)||0);
@@ -1308,7 +1334,7 @@
       +'<div class="shopping-purchased-list-v647">'
       +checkouts.map(checkout=>{
         const openCount=(state.reviews||[]).filter(review=>String(review.checkout_id||'')===String(checkout.id)).length;
-        const receiptCount=(state.checkoutReceipts||[]).filter(link=>String(link.checkout_id||'')===String(checkout.id)).length;
+        const receiptCount=checkoutReceiptIds(checkout).length;
         const stateText=receiptCount
           ?('✓ '+receiptCount+' '+(receiptCount===1?'Bon':'Bons')+' verknüpft · '+(openCount===1?'1 Produkt in Phase 4':openCount+' Produkte in Phase 4'))
           :'Noch kein Bon zugeordnet';
@@ -1317,8 +1343,6 @@
           +'<b>'+(checkout.total_amount===null||checkout.total_amount===undefined?'—':esc(money(checkout.total_amount)))+'</b>'
           +'<span>'+esc(stateText)+'</span>'
           +'<button type="button" data-checkout-attach-receipt="'+esc(checkout.id)+'">'+(receiptCount?'BONS ERGÄNZEN':'BONS ZUORDNEN')+'</button>'
-          +(state.checkoutItems||[]).filter(item=>String(item.checkout_id||'')===String(checkout.id))
-            .map(item=>freezerAdviceMarkup(item)).filter(Boolean).join('')
           +'</article>';
       }).join('')
       +'</div></section>';
@@ -2535,9 +2559,7 @@
     if(!checkout)return;
     document.getElementById('shoppingReceiptAttachV678')?.remove();
     document.getElementById('shoppingSubstitutionV698')?.remove();
-    const selectedIds=(state.checkoutReceipts||[])
-      .filter(link=>String(link.checkout_id||'')===String(checkoutId))
-      .map(link=>String(link.finance_transaction_id||''));
+    const selectedIds=checkoutReceiptIds(checkout);
     const modal=document.createElement('div');
     modal.id='shoppingReceiptAttachV678';
     modal.className='shopping-modal-v643';
@@ -2565,7 +2587,10 @@
 
   async function attachReceiptsToCheckout(checkoutId,transactionIds){
     const {supabase,user}=await currentUser();
-    const uniqueIds=[...new Set((transactionIds||[]).map(String).filter(Boolean))];
+    const checkout=(state.checkouts||[]).find(item=>String(item.id)===String(checkoutId));
+    if(!checkout)throw new Error('Einkauf nicht gefunden. Bitte neu laden.');
+    const previouslyLinked=new Set(checkoutReceiptIds(checkout));
+    const uniqueIds=[...new Set([...previouslyLinked,...(transactionIds||[]).map(String).filter(Boolean)])];
     if(!uniqueIds.length)throw new Error('Keine Kassenbons ausgewählt.');
 
     const txResult=await supabase.from('finance_transactions')
@@ -2578,11 +2603,21 @@
     const existingIds=new Set((state.checkoutReceipts||[])
       .filter(link=>String(link.checkout_id||'')===String(checkoutId))
       .map(link=>String(link.finance_transaction_id||'')));
-    const newTxs=txs.filter(tx=>!existingIds.has(String(tx.id)));
-
+    if(txs.length!==uniqueIds.length)throw new Error('Nicht alle zugeordneten Bons konnten geladen werden. Keine Änderung vorgenommen.');
+    const newTxs=txs.filter(tx=>!previouslyLinked.has(String(tx.id)));
+    const missingLinks=txs.filter(tx=>!existingIds.has(String(tx.id)));
     if(newTxs.length){
+      const [links,direct]=await Promise.all([
+        supabase.from('shopping_checkout_receipts').select('checkout_id,finance_transaction_id').in('finance_transaction_id',newTxs.map(tx=>tx.id)),
+        supabase.from('shopping_checkouts').select('id,finance_transaction_id').in('finance_transaction_id',newTxs.map(tx=>tx.id))
+      ]);
+      if(links.error||direct.error)throw links.error||direct.error;
+      if((links.data||[]).some(link=>String(link.checkout_id)!==String(checkoutId))||(direct.data||[]).some(row=>String(row.id)!==String(checkoutId)))throw new Error('Ein Bon ist bereits einem anderen Einkauf zugeordnet.');
+    }
+
+    if(missingLinks.length){
       const linked=await supabase.from('shopping_checkout_receipts').upsert(
-        newTxs.map(tx=>({user_id:user.id,checkout_id:checkoutId,finance_transaction_id:tx.id})),
+        missingLinks.map(tx=>({user_id:user.id,checkout_id:checkoutId,finance_transaction_id:tx.id})),
         {onConflict:'user_id,checkout_id,finance_transaction_id'}
       );
       if(linked.error)throw linked.error;
