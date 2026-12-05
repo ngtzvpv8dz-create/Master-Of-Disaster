@@ -3656,17 +3656,26 @@
   }
 
   function deriveShopping(data){
-    const needs=new Map();
+    const needs=new Map(), presenceNeeds=new Map();
+    const plannedCartKeys=new Set([...(data.cart||[]).map(row=>String(row.shopping_key||'')),...(data.pendingShoppingKeys||[]).map(String)]);
+    const realInventory=(data.inventory||[]).filter(row=>row.is_active!==false);
     const inventoryByIdForShopping=new Map((data.inventory||[]).map(stock=>[stock.id,stock]));
     const productsByInventoryId=new Map((data.products||[]).filter(product=>product.active!==false&&product.inventory_id).map(product=>[product.inventory_id,product]));
     data.meals
       .filter(meal=>meal.meal_date>=todayIso()&&meal.meal_date<=planningHorizonIso()&&normalizedStatus(meal.status)==='planned')
       .forEach(meal=>(meal.ingredients||[]).forEach(item=>{
-        const quantity=num(item.quantity);
-        if(quantity===null||quantity<=0)return;
         if((meal.leftover_id||meal.source_meal_id)&&item.eaten_only_extra!==true)return;
         const name=ingredientName(item);
         if(isNonShoppingIngredient(name))return;
+        const quantity=num(item.quantity);
+        if(quantity===null||quantity<=0){
+          if(String(item.unit||'').trim().toLowerCase()==='nach belieben'&&seasoningByTaste(item)){
+            const key=normalizedIngredient(name);
+            const old=presenceNeeds.get(key);
+            if(!old||meal.meal_date<old.date)presenceNeeds.set(key,{name,date:meal.meal_date,mealType:meal.meal_type,item});
+          }
+          return;
+        }
         const unit=String(item.unit||'').trim();
         // Recipe nutrition remains in grams, but grocery stock counts whole fruit.
         // Generic apple recipes have no inventory_id: use the actual available
@@ -3745,6 +3754,20 @@
     const inventoryById=new Map(inventoryRows.map(item=>[item.id,item]));
     const inventoryByName=new Map(inventoryRows.map(item=>[normalizedIngredient(item.name,item.unit),item]));
     const gaps=[];
+    // Presence-only requirements never consume a fictitious gram quantity.
+    // A package is a purchase suggestion, with actual contents verified on the receipt.
+    if(window.__modFoodStockResolverV746?.resolve){
+      for(const need of presenceNeeds.values()){
+        const info=window.__modFoodStockResolverV746.resolve({item:{...need.item,name:need.name,unit:''},inventoryRows:realInventory,inventoryAliases:data.aliases||[]});
+        if(info.available>0)continue;
+        const matches=info.rows||[];
+        if(matches.length&&matches.every(row=>row.shopping_excluded===true&&!row.pending_weighing))continue;
+        const buyFrom=regularShoppingDate(need.date,need.mealType,data.extraShoppingDays);
+        gaps.push({label:need.name,unit:'Packung',missing:1,required:1,available:0,currentAvailable:0,
+          inventory_id:null,buyFrom:buyFrom<todayIso()?todayIso():buyFrom,shortageDate:need.date,
+          uses:[],presenceOnly:true,stockUnverified:matches.some(row=>row.pending_weighing===true)});
+      }
+    }
     const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
     const projectedCoverage=new Map((projection?.coverage||[]).filter(row=>row.ingredientId).map(row=>[String(row.ingredientId),row]));
 
@@ -3907,7 +3930,10 @@
         // before consumption is also valid (e.g. Wed morning snack shop).
         // Preserve the agreed Wednesday/Saturday slots. A fresh-produce recipe
         // outside the slot's window is flagged, not silently assigned an extra shopping trip.
-        const buyFrom=isFreshProduce?routineBuyFrom:(freshBuyFrom&&routineBuyFrom<freshBuyFrom?freshBuyFrom:routineBuyFrom);
+        const scheduledBuyFrom=isFreshProduce?routineBuyFrom:(freshBuyFrom&&routineBuyFrom<freshBuyFrom?freshBuyFrom:routineBuyFrom);
+        const gapIdentity={inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),label:stockInfo.family?need.label:(stock?.name||need.label),unit:need.unit};
+        const preserveExistingKey=plannedCartKeys.size>0&&plannedCartKeys.has(shoppingGapKey({...gapIdentity,buyFrom:scheduledBuyFrom}));
+        const buyFrom=scheduledBuyFrom<todayIso()&&!preserveExistingKey?todayIso():scheduledBuyFrom;
         const current=windows.get(buyFrom)||{buyFrom,required:0,uses:[],shortageDate:use.date};
         current.required+=use.quantity;
         current.uses.push(use);
@@ -6363,11 +6389,11 @@
     open();
   },true);
 
-  async function getShoppingSnapshot({refresh=false}={}){
+  async function getShoppingSnapshot({refresh=false,pendingShoppingKeys=[]}={}){
     if(refresh)loadPromise=null;
     const data=await load();
     state=data;
-    const gaps=deriveShopping(data);
+    const gaps=deriveShopping({...data,pendingShoppingKeys});
     const manualFood=(data.shopping||[]).filter(item=>!item.checked);
     const cartKeys=(data.cart||[]).map(item=>String(item.shopping_key||'')).filter(Boolean);
     const overdueMeals=(data.meals||[])
@@ -6404,12 +6430,13 @@
       .filter(meal=>normalizedStatus(meal.status)==='planned'
         &&String(meal.meal_date||'')>=todayIso())
       .flatMap(meal=>(meal.ingredients||[])
-        .filter(ingredient=>Number(ingredient.quantity)>0
+        .filter(ingredient=>(!(meal.leftover_id||meal.source_meal_id)||ingredient.eaten_only_extra===true)&&Number(ingredient.quantity)>0
           &&String(ingredient.name||ingredient.label||'').trim())
         .map(ingredient=>({
           name:String(ingredient.name||ingredient.label||'').trim(),
           date:String(meal.meal_date),
           mealType:String(meal.meal_type||''),
+          quantity:Number(ingredient.quantity),
           unit:String(ingredient.unit||'')
         })));
     return {
@@ -6466,6 +6493,7 @@
     getCloudIssues(){return [...cloudIssues];},
     getShoppingSnapshot,
     resolveIngredientStock,
+    seasoningByTaste,
     toggleShoppingCart,
     openShoppingStockModal,
     checkShopping

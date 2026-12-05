@@ -9,7 +9,7 @@
 })(typeof window!=='undefined'?window:globalThis,function(){
   'use strict';
 
-  const VERSION='V940';
+  const VERSION='V956';
   const FRESH=new Set(['frisch','frische','frischer','frisches','bio']);
   const FROZEN=new Set(['tk','tiefkühl','tiefgekühlt','tiefgefroren','gefroren']);
 
@@ -261,6 +261,28 @@
     return null;
   }
 
+  // A product family's name alone is not proof of variant compatibility.
+  // Match only the evidenced natural tofu and onion storage forms; keep
+  // smoked/marinated tofu, spring onions and raw/frozen variants separate.
+  function confirmedVariant(name,rows,unit){
+    const n=ingredientKey(name).replace(/[,()]/g,' ').replace(/\s+/g,' ').trim();
+    const evidence=row=>ingredientKey([row.name,row.variant_label,row.catalog_variant_label].filter(Boolean).join(' ')).replace(/[,()]/g,' ');
+    if(/^tofu natur$/.test(n)){
+      const matches=rows.filter(row=>text(row.family_name)==='tofu'||text(row.catalog_family_name)==='tofu'||text(row.family_name)==='tofu natur')
+        .filter(row=>/\b(?:tofu natur|natur tofu)\b/.test(evidence(row))&&!/geräuchert|räucher|mariniert|seidentofu|kichererbsen/.test(evidence(row)));
+      return {...sumRows(matches,unit),family:true,familyName:'Tofu natur',familyMode:'generic',stock:null,resolution:'confirmed-variant'};
+    }
+    const onion=/^(?:zwiebel|zwiebeln|speisezwiebel|speisezwiebeln)(?: (frisch|tk|tiefgekühlt|tiefgefroren|gefroren|tk gewürfelt))?$/.exec(n);
+    if(onion){
+      const mode=onion[1]==='frisch'?'fresh':onion[1]?'frozen':'generic';
+      const matches=rows.filter(row=>/^(?:zwiebel|zwiebeln)(?: tk(?: gewürfelt)?)?$/.test(text(row.family_name))||/^(?:zwiebel|zwiebeln)$/.test(text(row.catalog_family_name)))
+        .filter(row=>!/(?:lauchzwiebel|frühlingszwiebel|zwiebelpulver|röstzwiebel|silberzwiebel|zwiebelmett)/.test(evidence(row)));
+      const eligible=mode==='fresh'?matches.filter(row=>rowMode(row)!=='frozen'):mode==='frozen'?matches.filter(row=>rowMode(row)==='frozen'):matches;
+      return {...sumRows(eligible,unit),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',familyMode:mode,stock:null,resolution:'confirmed-variant'};
+    }
+    return null;
+  }
+
   function resolve({item={},inventoryRows=[],inventoryAliases=[]}={}){
     const rows=(inventoryRows||[]).filter(row=>row?.is_active!==false);
     const name=String(item?.name||item?.label||'').trim();
@@ -297,6 +319,8 @@
       return exactRow(row,unit,'inventory_id');
     }
 
+    const variant=confirmedVariant(name,rows,unit);
+    if(variant)return variant;
     const family=semanticFamily(name,rows,unit);
     if(family)return family;
 
