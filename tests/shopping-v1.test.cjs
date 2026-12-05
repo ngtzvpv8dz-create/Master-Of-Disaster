@@ -11,13 +11,13 @@ class FixedDate extends Date{
   constructor(...args){super(...(args.length?args:[fixtureClock]));}
   static now(){return Date.parse(fixtureClock);}
 }
-function loadSource(file,endToken,exports,extra=''){
+function loadSource(file,endToken,exports,extra='',context={}){
   const source=fs.readFileSync(path.join(__dirname,'..',file),'utf8');
   const start=source.indexOf('(function(){');
   const end=source.indexOf(endToken,start);
   assert.ok(start>=0&&end>start,file+' module boundary');
   const fragment=source.slice(start,end)+extra+'return '+exports+';})();';
-  return vm.runInNewContext(fragment,{window:{},document:{},Date:FixedDate,Intl,console},{timeout:20000});
+  return vm.runInNewContext(fragment,{window:{},document:{},Date:FixedDate,Intl,console,...context},{timeout:20000});
 }
 function food(){return loadSource('food-v544.js','function shoppingView(data)','{deriveShopping,regularShoppingDate}');}
 function shop(){return loadSource('shopping-v678.js','// V866: These badges describe','{buildRows,shoppingCompactDescription,effectiveShoppingDate,state}',"function shoppingPackageSummary(){return ''; }");}
@@ -125,4 +125,102 @@ test('monthly freezer and durable food-stockup cover later gaps once; fresh meat
   assert.equal(sh.buildRows().filter(r=>r.source==='food-gap'&&r.label==='Hähnchenbrustfilet').length,2);
   sh.state.general.push({id:'obsolete',label:'Mandu TK',quantity:120,unit:'g',category:'Lebensmittel',source:'food-stockup',status:'cart',needed_by:'2026-11-18'});
   assert.equal(sh.buildRows().find(r=>r.id==='general:obsolete').unmatchedPlannedPurchase,true);
+});
+
+class ShoppingDec5Date extends Date{
+  constructor(...args){super(...(args.length?args:['2026-12-05T07:30:00+01:00']));}
+  static now(){return Date.parse('2026-12-05T07:30:00+01:00');}
+}
+function decemberModules(){
+  const resolver=require('../food-stock-resolver-v746.js');
+  const freshness=require('../food-freshness-v913.js');
+  const browser={__modFoodStockResolverV746:resolver,ModFoodFreshnessV913:freshness};
+  const context={window:browser,Date:ShoppingDec5Date};
+  const f=loadSource('food-v544.js','function shoppingView(data)','{deriveShopping,seasoningByTaste}', '',context);
+  browser.__modFoodV544={
+    seasoningByTaste:f.seasoningByTaste,
+    resolveIngredientStock:d=>resolver.resolve({item:{name:d.name,unit:d.unit},inventoryRows:d.inventoryRows,inventoryAliases:d.inventoryAliases})
+  };
+  const sh=loadSource('shopping-v678.js','function productLabel(product)','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,state}',"function shoppingPackageSummary(){return ''; }",context);
+  return {resolver,f,sh};
+}
+function decemberFixtures(){
+  const inventory=[
+    {id:'tofu',name:'EDEKA Bio Tofu natur',family_name:'Tofu',variant_label:'Tofu natur',quantity:200,unit:'g',is_active:true},
+    {id:'smoke',name:'Räuchertofu',family_name:'Tofu',variant_label:'geräuchert',quantity:400,unit:'g',is_active:true},
+    {id:'onion',name:'ELO Frost Zwiebelwürfel TK',family_name:'Zwiebeln TK gewürfelt',catalog_family_name:'Zwiebel',catalog_variant_label:'Zwiebelwürfel TK',quantity:1080,unit:'g',is_active:true},
+    {id:'chili',name:'Chiliflocken',family_name:'Chiliflocken',quantity:40,unit:'g',is_active:true},
+    {id:'carrot',name:'EDEKA Regional Bio Speisemöhren',family_name:'Karotten / Möhren',quantity:0,unit:'g',is_active:true}
+  ];
+  let id=0;
+  const ing=(name,quantity,unit='g')=>({id:'i'+(++id),name,label:name,quantity,unit,inventory_id:null});
+  const meal=(meal_date,meal_type,ingredients)=>({meal_date,meal_type,status:'planned',ingredients});
+  return {inventory,products:[{id:'tofu-p',inventory_id:'tofu',product_name:'Tofu natur',package_quantity:200,package_unit:'g',active:true}],aliases:[],lots:[
+    {id:'tofu-lot',inventory_id:'tofu',package_quantity:200,package_unit:'g',unopened_packages:1,opened_packages:0,purchased_on:'2026-11-28',best_before_date:'2027-01-19',storage_location:'Kühlschrank'}
+  ],cart:[],meals:[
+    meal('2026-12-05','breakfast',[ing('Karotten / Möhren',100)]),
+    meal('2026-12-05','dinner',[ing('Tofu natur',350),ing('Chiliflocken',null,'nach Belieben'),ing('Safran',null,'nach Belieben')]),
+    meal('2026-12-06','breakfast',[ing('Karotten / Möhren',80)]),
+    meal('2026-12-06','dinner',[ing('Tofu natur',200),ing('Karotten / Möhren',410)]),
+    meal('2026-12-07','breakfast',[ing('Karotten / Möhren',50)]),
+    meal('2026-12-07','dinner',[ing('Zwiebel',60)]),
+    meal('2026-12-08','dinner',[ing('Karotten / Möhren',150)])
+  ]};
+}
+test('December 5 shopping: natural tofu, fresh/TK separation, overdue carrots, spice presence and pack sizes',()=>{
+  const {resolver,f,sh}=decemberModules(),d=decemberFixtures();
+  const gaps=f.deriveShopping(d);
+  const tofu=gaps.find(g=>g.label==='Tofu natur');
+  assert.equal(tofu.currentAvailable,200);
+  assert.equal(tofu.missing,350);
+  const carrots=gaps.filter(g=>/möhren|karotten/i.test(g.label));
+  assert.equal(carrots.length,1);
+  assert.equal(carrots[0].missing,790);
+  assert.equal(carrots[0].buyFrom,'2026-12-05');
+  assert.ok(!gaps.some(g=>/chiliflocken|zwiebel/i.test(g.label)));
+  assert.equal(gaps.find(g=>g.label==='Safran').presenceOnly,true);
+  assert.equal(resolver.resolve({item:{name:'Zwiebeln, frisch',unit:'g'},inventoryRows:d.inventory}).available,0);
+  assert.equal(resolver.resolve({item:{name:'Zwiebeln, tiefgefroren',unit:'g'},inventoryRows:d.inventory}).available,1080);
+  connect(sh,d,gaps);
+  sh.state.food.manualFood=[{id:'old-chili',label:'Chiliflocken',quantity:1,unit:'Packung'}];
+  const rows=sh.buildRows();
+  assert.ok(!rows.some(r=>/chiliflocken/i.test(r.label)));
+  const row=rows.find(r=>r.label==='Tofu, Natur');
+  assert.match(row.currentStock,/200 g/);
+  assert.match(row.primary,/350 g/);
+  assert.match(row.packHint,/2 × 200 g/);
+  assert.match(sh.shoppingCompactDescription(row),/05\.12\. · 350 g/);
+});
+test('overdue shopping does not orphan existing cart or checkout keys',()=>{
+  const {f}=decemberModules(),d=decemberFixtures();
+  d.pendingShoppingKeys=['free:karotten / möhren:g:2026-12-02'];
+  const carrots=f.deriveShopping(d).filter(g=>/möhren|karotten/i.test(g.label));
+  assert.equal(carrots.length,2);
+  assert.equal(carrots.reduce((sum,g)=>sum+g.missing,0),790);
+  d.pendingShoppingKeys=[];
+  d.cart=[{shopping_key:'free:karotten / möhren:g:2026-12-05'}];
+  assert.equal(f.deriveShopping(d).filter(g=>/möhren|karotten/i.test(g.label)).length,1);
+});
+test('next recipe date includes grams, not the monthly stockup amount',()=>{
+  const {sh}=decemberModules();
+  sh.state.food={gaps:[{label:'Hähnchenbrustfilet',unit:'g',missing:408,required:504,available:96,buyFrom:'2026-12-12',shortageDate:'2026-12-14',uses:[{date:'2026-12-14',quantity:504}]}],manualFood:[],cartKeys:[],inventory:[],mealPlanVerified:true,plannedShoppingUses:[
+    {name:'Hähnchenbrustfilet',date:'2026-12-08',mealType:'dinner',quantity:165,unit:'g'},
+    {name:'Hähnchenbrustfilet',date:'2026-12-09',mealType:'dinner',quantity:365,unit:'g'}
+  ]};
+  sh.state.general=[{id:'h',label:'Hähnchenbrustfilet',quantity:1280,unit:'g',category:'Lebensmittel',source:'food-stockup',status:'later',needed_by:'2026-12-03',notes:'Sofort portionsweise einfrieren.'}];
+  const row=sh.buildRows().find(r=>r.id==='general:h');
+  assert.equal(row.section,'later');
+  assert.match(sh.shoppingCompactDescription(row),/08\.12\. · 165 g/);
+});
+test('Phase 3 has only receipt state; legacy and new receipt links counted once',()=>{
+  const {sh}=decemberModules();
+  sh.state.checkouts=[{id:'c',finance_transaction_id:'old',retailer:'Test',total_amount:9,completed_at:'2026-12-05T08:00:00+01:00'}];
+  sh.state.checkoutReceipts=[{checkout_id:'c',finance_transaction_id:'old'},{checkout_id:'c',finance_transaction_id:'new'}];
+  sh.state.checkoutItems=[{checkout_id:'c',label:'Hähnchenbrustfilet',inventory_id:'h',quantity:100,unit:'g'}];
+  const markup=sh.purchasedMarkup();
+  assert.match(markup,/2 Bons verknüpft/);
+  assert.doesNotMatch(markup,/Einfrierplanung|Noch kein Bon zugeordnet/);
+  assert.equal(sh.freezerTypeForItem({label:'Vollkornbrot'},{product_data:{freezer_suitable:true}}),'');
+  assert.equal(sh.freezerTypeForItem({label:'Paprika'},null),'');
+  assert.equal(sh.freezerTypeForItem({label:'Hähnchenbrustfilet'},null),'fleisch');
 });
