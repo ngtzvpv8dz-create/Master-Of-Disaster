@@ -3932,8 +3932,8 @@
         // outside the slot's window is flagged, not silently assigned an extra shopping trip.
         const scheduledBuyFrom=isFreshProduce?routineBuyFrom:(freshBuyFrom&&routineBuyFrom<freshBuyFrom?freshBuyFrom:routineBuyFrom);
         const gapIdentity={inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),label:stockInfo.family?need.label:(stock?.name||need.label),unit:need.unit};
-        const oldKey=shoppingGapKey({...gapIdentity,buyFrom:scheduledBuyFrom});
-        const buyFrom=scheduledBuyFrom<todayIso()&&!plannedCartKeys.has(oldKey)?todayIso():scheduledBuyFrom;
+        const preserveExistingKey=plannedCartKeys.size>0&&plannedCartKeys.has(shoppingGapKey({...gapIdentity,buyFrom:scheduledBuyFrom}));
+        const buyFrom=scheduledBuyFrom<todayIso()&&!preserveExistingKey?todayIso():scheduledBuyFrom;
         const current=windows.get(buyFrom)||{buyFrom,required:0,uses:[],shortageDate:use.date};
         current.required+=use.quantity;
         current.uses.push(use);
