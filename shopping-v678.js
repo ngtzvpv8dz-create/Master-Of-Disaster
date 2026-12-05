@@ -991,8 +991,8 @@
       const gap=row.source==='food-gap'
         ?(food.gaps||[]).find(item=>foodGapKey(item)===row.key):null;
       const issues=[
-        ...(gap?freshness.gapIssues(gap,state.products||[]):[]),
-        ...freshness.stockupIssues(row,food.plannedShoppingUses||[],name=>shoppingFamily(shoppingFamilyLabel(name||'')))
+        ...(gap?freshness.gapIssues(gap,state.products||[],food.extraShoppingDays||[]):[]),
+        ...freshness.stockupIssues(row,food.plannedShoppingUses||[],name=>shoppingFamily(shoppingFamilyLabel(name||'')),food.extraShoppingDays||[])
       ];
       row.freshnessIssues=issues;
       row.blockPurchase=issues.some(issue=>issue.block)||Boolean(row.unmatchedPlannedPurchase);
