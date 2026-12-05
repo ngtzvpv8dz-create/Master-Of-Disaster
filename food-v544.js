@@ -3657,7 +3657,7 @@
 
   function deriveShopping(data){
     const needs=new Map(), presenceNeeds=new Map();
-    const plannedCartKeys=new Set((data.cart||[]).map(row=>String(row.shopping_key||'')));
+    const plannedCartKeys=new Set([...(data.cart||[]).map(row=>String(row.shopping_key||'')),...(data.pendingShoppingKeys||[]).map(String)]);
     const realInventory=(data.inventory||[]).filter(row=>row.is_active!==false);
     const inventoryByIdForShopping=new Map((data.inventory||[]).map(stock=>[stock.id,stock]));
     const productsByInventoryId=new Map((data.products||[]).filter(product=>product.active!==false&&product.inventory_id).map(product=>[product.inventory_id,product]));
@@ -3933,8 +3933,7 @@
         const scheduledBuyFrom=isFreshProduce?routineBuyFrom:(freshBuyFrom&&routineBuyFrom<freshBuyFrom?freshBuyFrom:routineBuyFrom);
         const gapIdentity={inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),label:stockInfo.family?need.label:(stock?.name||need.label),unit:need.unit};
         const oldKey=shoppingGapKey({...gapIdentity,buyFrom:scheduledBuyFrom});
-        const newKey=shoppingGapKey({...gapIdentity,buyFrom:todayIso()});
-        const buyFrom=scheduledBuyFrom<todayIso()&&!plannedCartKeys.has(oldKey)&&!plannedCartKeys.has(newKey)?todayIso():scheduledBuyFrom;
+        const buyFrom=scheduledBuyFrom<todayIso()&&!plannedCartKeys.has(oldKey)?todayIso():scheduledBuyFrom;
         const current=windows.get(buyFrom)||{buyFrom,required:0,uses:[],shortageDate:use.date};
         current.required+=use.quantity;
         current.uses.push(use);
@@ -6390,11 +6389,11 @@
     open();
   },true);
 
-  async function getShoppingSnapshot({refresh=false}={}){
+  async function getShoppingSnapshot({refresh=false,pendingShoppingKeys=[]}={}){
     if(refresh)loadPromise=null;
     const data=await load();
     state=data;
-    const gaps=deriveShopping(data);
+    const gaps=deriveShopping({...data,pendingShoppingKeys});
     const manualFood=(data.shopping||[]).filter(item=>!item.checked);
     const cartKeys=(data.cart||[]).map(item=>String(item.shopping_key||'')).filter(Boolean);
     const overdueMeals=(data.meals||[])
