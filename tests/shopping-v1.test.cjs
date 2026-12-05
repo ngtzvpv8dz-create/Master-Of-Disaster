@@ -224,3 +224,19 @@ test('Phase 3 has only receipt state; legacy and new receipt links counted once'
   assert.equal(sh.freezerTypeForItem({label:'Paprika'},null),'');
   assert.equal(sh.freezerTypeForItem({label:'Hähnchenbrustfilet'},null),'fleisch');
 });
+
+test('confirmed Saturday breakfast shopping override prevents a false checkout block',()=>{
+  const {f,sh}=decemberModules(),d=decemberFixtures();
+  const freshness=require('../food-freshness-v913.js');
+  assert.equal(freshness.purchaseAllowed('2026-12-05','2026-12-05','breakfast'),false);
+  d.extraShoppingDays=[{shopping_date:'2026-12-05',first_meal:'breakfast'}];
+  const gaps=f.deriveShopping(d);
+  const gap=gaps.find(g=>/möhren|karotten/i.test(g.label));
+  assert.equal(gap.missing,790);
+  assert.equal(freshness.purchaseAllowed('2026-12-05','2026-12-05','breakfast',d.extraShoppingDays),true);
+  assert.equal(freshness.gapIssues(gap,d.products,d.extraShoppingDays).some(x=>x.block),false);
+  connect(sh,d,gaps);
+  sh.state.food.extraShoppingDays=d.extraShoppingDays;
+  assert.equal(!!sh.buildRows().find(r=>r.label==='Möhren, frisch').blockPurchase,false);
+  assert.equal(freshness.purchaseAllowed('2026-12-12','2026-12-12','breakfast',d.extraShoppingDays),false);
+});
