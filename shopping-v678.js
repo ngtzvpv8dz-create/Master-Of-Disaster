@@ -305,7 +305,7 @@
       try{
         const foodApi=window.__modFoodV544;
         if(!foodApi?.getShoppingSnapshot)throw new Error('Food-Einkaufsmodell ist noch nicht geladen.');
-        state.food=await foodApi.getShoppingSnapshot({refresh:refreshFood});
+        state.food=await foodApi.getShoppingSnapshot({refresh:refreshFood,pendingShoppingKeys:(state.checkoutItems||[]).map(item=>String(item.shopping_key||''))});
       }catch(error){
         console.warn('V646 Shopping Food-Bridge:',error);
         state.food=null;
