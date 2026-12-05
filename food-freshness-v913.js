@@ -69,11 +69,14 @@
     if(bestBefore)constraints.push(bestBefore);
     return constraints.sort()[0]||null;
   }
-  function purchaseAllowed(purchaseDate,mealDate,mealType){
+  function purchaseAllowed(purchaseDate,mealDate,mealType,extraShoppingDays=[]){
     const purchase=iso(purchaseDate),meal=iso(mealDate);
     if(!purchase||!meal)return false;
     if(meal<purchase)return false;
     if(meal>purchase)return true;
+    const order=['breakfast','lunch','snack','dinner'];
+    const override=(extraShoppingDays||[]).find(row=>iso(row.shopping_date)===purchase&&order.includes(row.first_meal));
+    if(override)return order.indexOf(mealType)>=order.indexOf(override.first_meal);
     const weekday=new Date(purchase+'T12:00:00Z').getUTCDay();
     if(weekday===6)return mealType!=='breakfast'; // Sa-Einkauf nach Frühstück.
     if(weekday===3)return mealType==='dinner'; // Mi-Einkauf nach Snack.
@@ -86,7 +89,7 @@
     return false;
   }
   const makeIssue=(type,subject,message,block=false)=>({type,subject:String(subject||''),message,block});
-  function gapIssues(gap,products=[]){
+  function gapIssues(gap,products=[],extraShoppingDays=[]){
     const issues=[],kind=classify(gap),buy=iso(gap?.buyFrom);
     if(gap?.perishableUnverified)issues.push(makeIssue('unknown',gap.label,'Geöffneter Bestand oder Chargenmenge noch ungeklärt. Vor zusätzlichem Kauf Zustand und Menge abgleichen.',true));
     if(!kind||!buy)return issues;
@@ -94,7 +97,7 @@
     for(const use of uses){
       const date=iso(use?.date);
       if(!date)continue;
-      if(!purchaseAllowed(buy,date,use?.mealType)){
+      if(!purchaseAllowed(buy,date,use?.mealType,extraShoppingDays)){
         issues.push(makeIssue('slot',gap.label,'Einkaufszeitpunkt '+buy+' liegt nach der geplanten '+date+'-Mahlzeit. Erst Einkaufsslot oder Rezept korrigieren.',true));
       }else if(afterDeadline(buy,kind,date,use?.mealType,{item:gap})){
         const frozenOption=kind==='meat';
@@ -315,7 +318,7 @@
   }
   // Future pack sizes are a forecast, not an actual purchase. Use only a
   // uniquely compatible, known pack size. Do not mix families or guess a weight.
-  function projectPurchaseRests({gaps=[],products=[],today=null,horizon=null}={}){
+  function projectPurchaseRests({gaps=[],products=[],today=null,horizon=null,extraShoppingDays=[]}={}){
     const result=[],unknown=[],groups=new Map();
     for(const gap of gaps){
       const kind=classify(gap),buy=iso(gap.buyFrom),amount=Number(gap.missing),unit=gap.unit;
@@ -345,7 +348,7 @@
       for(const window of group.windows.sort((a,b)=>a.buy.localeCompare(b.buy))){
         for(const use of [...window.uses].sort(useOrder)){
           let missing=Number(use.quantity);
-          if(!purchaseAllowed(window.buy,use.date,use.mealType)){unknown.push(subject);continue;}
+          if(!purchaseAllowed(window.buy,use.date,use.mealType,extraShoppingDays)){unknown.push(subject);continue;}
           for(const s of segments){
             if(missing<=1e-8)break;
             if(s.bought>use.date||s.until<use.date||s.remaining<=0)continue;
@@ -432,7 +435,7 @@
     }
     return {suggestions,issues};
   }
-  function planIssues({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
+  function planIssues({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null,extraShoppingDays=[]}={}){
     const from=iso(today)||new Date().toISOString().slice(0,10);
     const uses=plannedUses(meals,from),issues=[],stocks=new Map(inventory.map(i=>[String(i.id),i]));
     const emitted=new Set();
@@ -460,7 +463,7 @@
         const end=deadline(bought,kind,{openedOn:open,mhd});
         if(!end)return {safe:false,known:false};
         return {safe:!afterDeadline(bought,kind,use.date,use.mealType,{openedOn:open,mhd})
-          &&(!iso(bought)||purchaseAllowed(bought,use.date,use.mealType)),known:true};
+          &&(!iso(bought)||purchaseAllowed(bought,use.date,use.mealType,extraShoppingDays)),known:true};
       });
       if(eligibility.some(x=>x.safe)||eligibility.some(x=>!x.known))continue;
       const key=(use.inventory_id||stock.id)+'|'+use.date;
@@ -473,7 +476,7 @@
     }
     return [...issues,...projectRestUsage({meals,inventory,lots,products,today,resolveStock}).issues];
   }
-  function stockupIssues(row,uses,familyKey){
+  function stockupIssues(row,uses,familyKey,extraShoppingDays=[]){
     const general=row?.general||{};
     if(general.source!=='food-stockup')return [];
     const kind=classify(row);
@@ -492,7 +495,7 @@
     });
     if(comparable.length){
       const purchase=iso(general.needed_by);
-      if(purchase&&['fruit','vegetable'].includes(kind)&&!comparable.some(use=>!afterDeadline(purchase,kind,use.date,use.mealType)&&(!use.mealType||purchaseAllowed(purchase,use.date,use.mealType))))
+      if(purchase&&['fruit','vegetable'].includes(kind)&&!comparable.some(use=>!afterDeadline(purchase,kind,use.date,use.mealType)&&(!use.mealType||purchaseAllowed(purchase,use.date,use.mealType,extraShoppingDays))))
         return [makeIssue('window',row.label,'Geplanter Frischwarenkauf liegt außerhalb des Verbrauchsfensters. Einkauf oder Mahlzeit neu einplanen.',true)];
       return [];
     }
@@ -501,14 +504,14 @@
   function auditPlan(data){
     const issues=planIssues(data);
     const gaps=Array.isArray(data.gaps)?data.gaps:[];
-    for(const gap of gaps)issues.push(...gapIssues(gap,data.products||[]));
+    for(const gap of gaps)issues.push(...gapIssues(gap,data.products||[],data.extraShoppingDays||[]));
     const from=iso(data.today)||new Date().toISOString().slice(0,10);
     const horizon=plannedUses(data.meals,from).reduce((max,u)=>u.date>max?u.date:max,from);
     const physicalRests=projectProduceRests(data);
     issues.push(...physicalRests.issues);
     const openedRests=projectRestUsage(data).restSuggestions;
     for(const row of [...physicalRests.suggestions,...openedRests])issues.push(makeIssue('rest-date',row.subject,roundQty(row.quantity)+' '+row.unit+' nicht anderweitig verplanter Rest → '+row.date+' (Frist '+row.until+'). Geeignete Mahlzeit einplanen; Bestand nicht vorab abbuchen.',true));
-    const restForecast=projectPurchaseRests({gaps,products:data.products||[],today:from,horizon});
+    const restForecast=projectPurchaseRests({gaps,products:data.products||[],today:from,horizon,extraShoppingDays:data.extraShoppingDays||[]});
     for(const row of restForecast.suggestions)issues.push(makeIssue('rest-date',row.subject,roundQty(row.quantity)+' '+row.unit+' prognostizierter Packungsüberschuss → '+row.date+' zur Resteverwertung (Frist '+row.until+'). Regulärer Bedarf ist bereits berücksichtigt. Kaufgröße und Rezept vor Freigabe bestätigen.',true));
     for(const subject of restForecast.unknown)issues.push(makeIssue('rest-unknown',subject,'Packungsüberschuss nicht zuverlässig berechenbar. Kaufgröße bzw. datierten Fehlbedarf prüfen.',false));
     const unique=new Map();
