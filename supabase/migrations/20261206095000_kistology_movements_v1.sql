@@ -92,9 +92,9 @@ begin
    'to_status',new_status,'to_container',target_code,'to_section',target_section,
    'purpose',nullif(btrim(p_purpose),''),'location',nullif(btrim(p_location),''),'recipient',nullif(btrim(p_recipient),''),'note',nullif(btrim(p_note),''),
    'previous_checkout',case when was_out then d->'temporary_checkout' end);
- d:=jsonb_set(d,'movement_history',history||jsonb_build_array(movement),true);
+ d:=jsonb_set(d,array['movement_history'],history||jsonb_build_array(movement),true);
  if p_action in ('checkout','loan') or (was_out and checkout<>'{}'::jsonb) then
-   d:=jsonb_set(d,'temporary_checkout',checkout,true); end if;
+   d:=jsonb_set(d,array['temporary_checkout'],checkout,true); end if;
  update mega_sortierung.items set current_container_code=target_code,current_section=target_section,
    status=new_status,is_active=active,details=d,updated_at=recorded
  where inventory_id=p_id and user_id=u;
