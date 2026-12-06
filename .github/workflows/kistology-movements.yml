@@ -1,0 +1,25 @@
+name: Kistology movement regression
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  kistology:
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.48.2-noble
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Syntax and model regression
+        run: |
+          node --check kistology-v603.js
+          node --test tests/kistology-movements-v1.test.cjs
+      - name: Chromium and WebKit interaction
+        run: |
+          npm init -y
+          npm install --no-save playwright@1.48.2
+          node tests/kistology-movements-browser.cjs
