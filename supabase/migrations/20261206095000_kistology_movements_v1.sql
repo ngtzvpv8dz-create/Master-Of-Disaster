@@ -15,7 +15,7 @@ returns jsonb language sql stable security invoker set search_path = '' as $$
       'container_code',i.current_container_code,'section',i.current_section,'status',i.status,
       'details',i.details,'verified_at',i.verified_at,'updated_at',i.updated_at,'is_active',i.is_active) order by i.inventory_id)
       from mega_sortierung.items i where i.user_id=auth.uid() and
-       ((i.is_active and (i.verified_at is not null or i.details->'temporary_checkout'->>'state'='out')) or
+       ((i.is_active and ((i.verified_at is not null and i.verification_method in ('physical','physisch bestätigt','physisch geprüft')) or i.details->'temporary_checkout'->>'state'='out')) or
         (not i.is_active and i.status='ausgebucht'))),'[]'::jsonb));
 $$;
 revoke all on function public.kistology_snapshot_v2() from public, anon, authenticated;
@@ -61,14 +61,14 @@ begin
    return jsonb_build_object('ok',true,'duplicate',true,'id',i.inventory_id,'status',i.status);
  end if;
  if i.updated_at is distinct from p_expected_updated_at then raise exception 'Gegenstand wurde geändert. Bitte neu laden.'; end if;
- if not i.is_active or i.verified_at is null then raise exception 'Gegenstand nicht aktiv oder nicht physisch bestätigt'; end if;
+ if not i.is_active or i.verified_at is null or coalesce(i.verification_method,'') not in ('physical','physisch bestätigt','physisch geprüft') then raise exception 'Gegenstand nicht aktiv oder nicht physisch bestätigt'; end if;
  checkout:=coalesce(d->'temporary_checkout','{}'::jsonb);
- was_out:=coalesce(checkout->>'state'='out',false) or i.status in ('entnommen','ausgeliehen','mobil / meist im Auto');
+ was_out:=coalesce(checkout->>'state'='out',false) or coalesce(i.status in ('entnommen','ausgeliehen','mobil / meist im Auto'),false);
  home_code:=case when was_out then coalesce(checkout->>'home_container',i.current_container_code,d->'inventory_detail'->>'excluded_from_container') else i.current_container_code end;
  home_section:=case when was_out then coalesce(checkout->>'home_section',i.current_section) else i.current_section end;
  active:=true;
  if p_action in ('checkout','loan') then
-   if was_out or i.current_container_code is null or i.status<>'eingelagert' then raise exception 'Gegenstand ist nicht eingelagert'; end if;
+   if was_out or i.current_container_code is null or i.status is distinct from 'eingelagert' then raise exception 'Gegenstand ist nicht eingelagert'; end if;
    new_status:=case when p_action='loan' then 'ausgeliehen' else 'entnommen' end;
    checkout:=jsonb_build_object('state','out','home_container',home_code,'home_section',home_section,
       'purpose',nullif(btrim(p_purpose),''),'current_location',nullif(btrim(p_location),''),
