@@ -240,3 +240,29 @@ test('confirmed Saturday breakfast shopping override prevents a false checkout b
   assert.equal(!!sh.buildRows().find(r=>r.label==='Möhren, frisch').blockPurchase,false);
   assert.equal(freshness.purchaseAllowed('2026-12-12','2026-12-12','breakfast',d.extraShoppingDays),false);
 });
+
+
+test('V957 FOOD allocation uses the shared variant resolver and presents tofu as a family with exact source',()=>{
+  const resolver=require('../food-stock-resolver-v746.js');
+  const f=loadSource('food-v544.js','function shoppingView(data)','{familyAllocationCandidates,ingredientFamilyHeading,ingredientQuantityForDisplay,setFixture:data=>{state=data;}}','',{window:{__modFoodStockResolverV746:resolver},Date:ShoppingDec5Date});
+  const inventory=[
+    {id:'tofu-n',name:'EDEKA Bio Tofu natur',family_name:'Tofu',catalog_family_name:'Tofu',variant_label:'Tofu natur',quantity:250,unit:'g',is_active:true},
+    {id:'tofu-s',name:'Räuchertofu',family_name:'Tofu',catalog_family_name:'Tofu',variant_label:'geräuchert',quantity:400,unit:'g',is_active:true},
+    {id:'toast',name:'Toastbrot, Vollkorn',family_name:'Toastbrot, Vollkorn',catalog_family_name:'Toastbrot',quantity:375,unit:'g',is_active:true},
+    {id:'bread',name:'Vollkornbrot',family_name:'Vollkornbrot',quantity:500,unit:'g',is_active:true},
+    {id:'sushi',name:'Sushireis',family_name:'Sushireis',catalog_family_name:'Reis',quantity:400,unit:'g',is_active:true},
+    {id:'rice',name:'Parboiled Spitzenreis',family_name:'Reis',catalog_family_name:'Reis',quantity:756,unit:'g',is_active:true}
+  ];
+  f.setFixture({inventory,aliases:[],lots:[],meals:[],ingredientIdentities:[]});
+  const tofu={name:'Tofu natur',label:'200 g Tofu natur',quantity:200,unit:'g'};
+  const toast={name:'Toastbrot, Vollkorn',label:'4 Scheiben Toastbrot, Vollkorn · 150,0 g',quantity:150,unit:'g'};
+  const ids=item=>Array.from(f.familyAllocationCandidates(item,inventory),x=>x.stock.id);
+  assert.deepEqual(ids(tofu),['tofu-n']);
+  assert.deepEqual(ids(toast),['toast']);
+  assert.deepEqual(ids({name:'Sushireis',quantity:100,unit:'g'}),['sushi']);
+  assert.deepEqual(ids({name:'Reis',quantity:85,unit:'g'}),['rice']);
+  assert.equal(f.ingredientQuantityForDisplay(toast),'4 Scheiben');
+  assert.equal(f.ingredientFamilyHeading(tofu,{allocations:[{inventoryId:'tofu-n',label:'EDEKA Bio Tofu natur',quantity:200}]}),'Tofu');
+  assert.equal(f.ingredientFamilyHeading(tofu,null),'Tofu natur');
+  assert.equal(f.ingredientFamilyHeading({name:'Rapsöl'},null),'Rapsöl');
+});

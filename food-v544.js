@@ -1069,11 +1069,23 @@
         .filter(entry=>!entry.info.unitMismatch&&entry.info.available>0);
     }
 
-    if(item?.inventory_id){
+    // FOOD, SHOPPING and nutrition must use the same compatible candidate set.
+    // In particular a catalogue family must never broaden a specific variant.
+    const resolved=shared?.resolve?.({item,inventoryRows,inventoryAliases:state?.aliases||[]});
+    if(resolved?.rows?.length){
+      if(!resolved.family){
+        return resolved.rows.map(stock=>({stock,info:inventoryQuantityInUnit(stock,unit)}))
+          .filter(entry=>!entry.info.unitMismatch&&entry.info.available>0);
+      }
+      info=resolved;
+    }
+    // Retain the legacy path for requests not covered by the shared resolver
+    // (e.g. historic size-specific egg stock); explicit variants above fail closed.
+    if(!info&&item?.inventory_id){
       const pinned=(inventoryRows||[]).find(row=>String(row.id)===String(item.inventory_id));
       if(!pinned?.family_name)return [];
       info=inventoryFamilyRowsInfo(pinned.family_name,unit,inventoryRows,familyNeedModeFromName(name));
-    }else{
+    }else if(!info){
       const exact=(inventoryRows||[]).find(row=>normalizedIngredient(row.name,row.unit)===normalizedIngredient(name,unit));
       if(exact?.family_name)info=inventoryFamilyRowsInfo(exact.family_name,unit,inventoryRows,familyNeedModeFromName(name));
       else info=inventoryFamilyStockInfo(name,unit,inventoryRows);
@@ -1574,6 +1586,20 @@
       +'<span class="food-allocation-copy-v741">'+esc(label)+'</span></div></div>';
   }
 
+  // Presentation only. Keep the specific recipe name and compatible stock
+  // group intact for booking, shopping and nutrition. Do not use coarse
+  // catalogue categories (e.g. Rind, Kohl, Speiseöle) as ingredient headings.
+  function ingredientFamilyHeading(item,allocation){
+    const canonical=canonicalIngredientName(item);
+    const parts=Array.isArray(allocation?.allocations)?allocation.allocations:[];
+    const tofu=parts.length>0&&parts.every(part=>{
+      const stock=(state?.inventory||[]).find(row=>String(row.id)===String(part.inventoryId));
+      return familyText(stock?.catalog_family_name)==='tofu'&&/tofu/i.test(String(part.label||stock?.name||''));
+    });
+    if(tofu&&/tofu/i.test(canonical))return 'Tofu';
+    return canonical;
+  }
+
   function ingredientListMarkup(items,allocationMap=null,prepMealId=null){
     const isSpice=item=>seasoningByTaste(item)||String(item?.unit||'').toLowerCase()==='nach belieben';
     const ordered=[...items.filter(item=>!isSpice(item)),...items.filter(isSpice)];
@@ -1600,7 +1626,7 @@
       const avocadoMatch=/\bAvocado\s+Nr\.\s*(\d+)\b.*?\b(\d+(?:[.,]\d+)?)\s*g\s*(?:brutto|Bruttogewicht)/i.exec(avocadoLabel);
       const displayName=String(item?.name||'').trim().toLowerCase()==='avocado'&&avocadoMatch
         ?'Avocado Nr. '+avocadoMatch[1]+' · '+avocadoMatch[2]+' g brutto'
-        :canonicalIngredientName(item);
+        :ingredientFamilyHeading(item,allocation);
       const paprikaDetailHtml=/paprika/i.test(String(item?.name||''))
         &&String(item?.unit||'').trim().toLocaleLowerCase('de-DE')==='stück'
         &&String(item?.label||'').trim()
