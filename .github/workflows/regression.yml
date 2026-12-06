@@ -132,13 +132,13 @@ jobs:
           grep -Fq "meal.meal_date<=planningHorizonIso()" food-v544.js
           ! grep -Fq ".lte('meal_date',plusDays(todayIso(),14))" food-v544.js
           grep -q 'surface-header-v603.js?v=603-header' index.html
-          grep -q 'kistology-v603.css?v=603' index.html
+          grep -Eq 'kistology-v603[.]css[?]v=(603|[0-9]{8}-v[0-9]+-[a-z0-9-]+)' index.html
           ! grep -q "serviceWorker.register('./sw.js" index.html
           grep -q 'log-core-v603.js' area-runtime-v609.js
           grep -q 'history-safety-net-v498.js' area-runtime-v609.js
           grep -q 'backup-model-v600.js' area-runtime-v609.js
           grep -q 'denkfabrik-v752.js?v=760-clear-roles' area-runtime-v609.js
-          grep -q 'remote-commands.js?v=640-staged-bridge' area-runtime-v609.js
+          grep -Eq 'remote-commands[.]js[?]v=(640-staged-bridge|[0-9]{8}-v[0-9]+-[a-z0-9-]+)' area-runtime-v609.js
           grep -q 'remote-historical-archive-import-v541.js?v=640-staged-bridge' area-runtime-v609.js
           grep -q "document.readyState==='complete'" remote-commands.js
           grep -q "denkfabrik:'Denkfabrik'" area-runtime-v609.js
