@@ -1,12 +1,4 @@
-/* V603 · KISTOLOGY CURRENT
-   - Keeps the authenticated read-only V537/V538 Supabase snapshot.
-   - Shelf cards prioritize real box names and a prominent single box-code badge.
-   - Container type/dimensions stay hidden from normal UI.
-   - Exact assigned categories remain source-driven; shelf shows one category or a count.
-   - Item cards expand inline with a lift/reveal interaction; no separate item detail page.
-   - Search still matches object designation only and jumps to the box with the matching item expanded.
-   - Source inventory IDs remain hidden technical keys. No inventory writes.
-*/
+/* KIST-011: authenticated movement workflow on the existing lazy Kistology module. */
 (function(){
   'use strict';
   if(window.__modKistologyV603)return;
@@ -14,9 +6,15 @@
   const VERSION='V603';
   const BODY_CLASS='mod-kistology-v535';
   const ROOT_ID='modKistologyV535';
-  const RPC_NAME='kistology_snapshot_v1';
+  const RPC_NAME='kistology_snapshot_v2';
+  const MOVE_RPC='kistology_move_item_v1';
 
   let BOXES=[];
+  let GROUPS=[];
+  let CONTAINERS=[];
+  let movementEnabled=false;
+  let saving=false;
+  let movementNotice='';
   let activeBoxId=null;
   let expandedItemId=null;
   let query='';
@@ -38,7 +36,7 @@
   function esc(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
 
   function allItems(){
-    return BOXES.flatMap(box=>box.items.map(item=>({...item,boxId:box.id,boxCode:box.code,boxName:box.name})));
+    return [...BOXES,...GROUPS].flatMap(box=>box.items.map(item=>({...item,boxId:box.id,boxCode:box.code,boxName:box.name})));
   }
 
   function distinctCategories(items){
@@ -50,21 +48,30 @@
     const containers=Array.isArray(payload?.containers)?payload.containers:[];
     const items=Array.isArray(payload?.items)?payload.items:[];
     const grouped=new Map();
+    const outside=[], unknown=[], retired=[];
+    CONTAINERS=containers.map(row=>({code:String(row.code||''),name:String(row.name||'')})).filter(row=>row.code);
 
     items.forEach(row=>{
       const code=String(row?.container_code||'').trim();
-      if(!code)return;
-      if(!grouped.has(code))grouped.set(code,[]);
-      grouped.get(code).push({
+      const details=row.details&&typeof row.details==='object'?row.details:{};
+      const isOut=details.temporary_checkout?.state==='out'||['entnommen','ausgeliehen','mobil / meist im Auto'].includes(row.status);
+      const item={
         id:String(row.source_id||''),
         name:String(row.designation||'Unbenannter Gegenstand').trim(),
         category:String(row.category||'').trim(),
         section:String(row.section||'').trim(),
         status:String(row.status||'').trim(),
-        details:row.details&&typeof row.details==='object'?row.details:{},
+        details,
+        isActive:row.is_active!==false,
+        isOut,
         verifiedAt:row.verified_at||null,
         updatedAt:row.updated_at||null
-      });
+      };
+      if(isOut&&item.isActive){if(item.status==='eingelagert')item.status='entnommen';outside.push(item);return;}
+      if(!item.isActive){retired.push(item);return;}
+      if(!code){unknown.push(item);return;}
+      if(!grouped.has(code))grouped.set(code,[]);
+      grouped.get(code).push(item);
     });
 
     const mapped=containers.map(row=>{
@@ -83,6 +90,8 @@
       };
     }).filter(box=>box.id&&box.items.length>0);
 
+    const group=(id,name,items)=>({id,code:'',name,virtual:true,categories:distinctCategories(items),items:items.sort((a,b)=>a.name.localeCompare(b.name,'de',{sensitivity:'base'}))});
+    GROUPS=[group('__out','Entnommene Gegenstände',outside),group('__unknown','Ohne aktuellen Lagerort',unknown),group('__retired','Dauerhaft ausgebucht',retired)];
     mapped.sort((a,b)=>a.code.localeCompare(b.code,'de',{numeric:true,sensitivity:'base'}));
     return mapped;
   }
@@ -135,10 +144,12 @@
       const sessionResult=await client.auth.getSession();
       if(sessionResult?.error)throw sessionResult.error;
       if(!sessionResult?.data?.session?.user?.id)throw new Error('Supabase-Login fehlt.');
-      const result=await client.rpc(RPC_NAME);
+      let result=await client.rpc(RPC_NAME);
+      movementEnabled=!result?.error;
+      if(result?.error?.code==='PGRST202'){result=await client.rpc('kistology_snapshot_v1');movementEnabled=false;}
       if(result?.error)throw result.error;
       const boxes=mapSnapshot(result?.data);
-      if(!boxes.length)throw new Error('Der Kistology-Snapshot enthält keine Kisten.');
+      if(!Array.isArray(result?.data?.containers)||!Array.isArray(result?.data?.items))throw new Error('Ungültiger Kistology-Snapshot.');
       BOXES=boxes;
       snapshotMeta={containers:boxes.length,items:boxes.reduce((sum,box)=>sum+box.items.length,0),loadedAt:new Date().toISOString()};
       loadState='ready';
@@ -191,7 +202,7 @@
     return box.categories.map(category=>`<span class="mod-kistology-category-chip-v539">${esc(category)}</span>`).join('');
   }
 
-  function sectionLabel(item){return item.section||'Hauptfach';}
+  function sectionLabel(item){return item.isOut?'Entnommen':!item.isActive?'Ausgebucht':item.section||'Hauptfach';}
 
   function inlineDetailRow(label,value){
     return value?`<div class="mod-kistology-inline-detail-row-v539"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`:'';
@@ -212,24 +223,125 @@
         <div class="mod-kistology-item-details-v539">
           ${inlineDetailRow('Kategorie',item.category||'Keine Kategorie')}
           ${inlineDetailRow('Status',status)}
+          ${movementDetails(item)}
+          ${movementForm(item)}
         </div>
       </div>
     </article>`;
   }
 
+
+  function dateLabel(value){
+    if(!value)return '';
+    const d=new Date(value);
+    return Number.isNaN(d.getTime())?'':d.toLocaleString('de-DE',{timeZone:'Europe/Berlin'});
+  }
+  function movementDetails(item){
+    const c=item.details.temporary_checkout||{};
+    const legacy=item.details.inventory_detail||{};
+    const h=Array.isArray(item.details.movement_history)?item.details.movement_history:[];
+    const current=item.isOut?[
+      inlineDetailRow('Aktueller Ort',c.current_location||legacy.typical_location||'Nicht angegeben'),
+      inlineDetailRow('Heimatkiste',[c.home_container||legacy.excluded_from_container,c.home_section].filter(Boolean).join(' / ')),
+      inlineDetailRow('Wofür',c.purpose),inlineDetailRow('An wen',c.recipient||legacy.loaned_to),
+      inlineDetailRow('Bemerkung',c.note),
+      inlineDetailRow('Entnahmezeit',dateLabel(c.actual_checkout_at)||c.date_local||'Nicht bekannt'),
+      inlineDetailRow('Erfasst',dateLabel(c.confirmed_at||c.checked_out_at))
+    ].join(''):'';
+    const history=h.length?`<details class="mod-kistology-movement-history"><summary>Bewegungshistorie (${h.length})</summary>${h.slice().reverse().map(m=>`<div class="mod-kistology-movement-history-entry">${inlineDetailRow('Vorgang',m.to_status)}${inlineDetailRow('Von',[m.from_container,m.from_section].filter(Boolean).join(' / ')||m.from_status)}${inlineDetailRow('Nach',[m.to_container,m.to_section].filter(Boolean).join(' / ')||m.location)}${inlineDetailRow('Wofür',m.purpose)}${inlineDetailRow('An wen',m.recipient)}${inlineDetailRow('Bemerkung',m.note)}${inlineDetailRow('Ereigniszeit',dateLabel(m.event_at)||'Nicht angegeben')}${inlineDetailRow('Erfasst',dateLabel(m.recorded_at))}</div>`).join('')}</details>`:'';
+    return current+history;
+  }
+  function movementForm(item){
+    if(!movementEnabled||!item.isActive||!item.verifiedAt||!item.updatedAt)return '';
+    const actions=item.isOut?[['return','Wieder einlagern'],['relocate','Umlagern'],['retire','Dauerhaft ausbuchen']]:
+      item.status==='eingelagert'?[['checkout','Entnehmen / in Benutzung'],['loan','Ausleihen'],['relocate','Umlagern'],['retire','Dauerhaft ausbuchen']]:
+      [['relocate','Einlagern / umlagern'],['retire','Dauerhaft ausbuchen']];
+    const c=item.details.temporary_checkout||{};
+    const home=c.home_container||item.details.inventory_detail?.excluded_from_container||'';
+    const homeSection=c.home_section||'';
+    return `<form class="mod-kistology-movement-form" data-kistology-movement="${esc(item.id)}" data-home="${esc(home)}" data-home-section="${esc(homeSection)}">
+      <label>Gegenstandsbewegung<select name="action">${actions.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+      <div data-kistology-destination hidden>
+        <label>Zielkiste<select name="container"><option value="">Bitte auswählen</option>${CONTAINERS.map(box=>`<option value="${esc(box.code)}">${esc(box.code+' · '+box.name)}</option>`).join('')}</select></label>
+        <label>Fach (optional)<input name="section" maxlength="2000" placeholder="Hauptfach / Einsatz"></label>
+      </div>
+      <label>Wofür? (optional)<input name="purpose" maxlength="2000" placeholder="Verwendungszweck"></label>
+      <label>Wohin? (optional)<input name="location" maxlength="2000" placeholder="Aktueller Aufenthaltsort"></label>
+      <label>An wen? (optional)<input name="recipient" maxlength="2000" placeholder="Empfänger"></label>
+      <label>Bemerkung (optional)<textarea name="note" maxlength="2000" rows="2"></textarea></label>
+      <label>Zeitpunkt der Bewegung (optional)<input type="datetime-local" name="event"></label>
+      <button type="submit" class="mod-kistology-back-v535">BEWEGUNG SPEICHERN</button>
+      <p role="status" data-kistology-movement-feedback></p>
+    </form>`;
+  }
+  function bindMovementForm(form){
+    const action=form.elements.action, container=form.elements.container, section=form.elements.section;
+    const dest=form.querySelector('[data-kistology-destination]');
+    const feedback=form.querySelector('[data-kistology-movement-feedback]');
+    let requestId=null, lastPayload=null;
+    function updateAction(){
+      const needs=['return','relocate'].includes(action.value);
+      dest.hidden=!needs;container.required=needs;
+      container.disabled=!needs;section.disabled=!needs;
+      container.value=action.value==='return'?form.dataset.home:'';
+      section.value=action.value==='return'&&container.value===form.dataset.home?form.dataset.homeSection:'';
+    }
+    action.addEventListener('change',updateAction);
+    container.addEventListener('change',()=>{section.value=action.value==='return'&&container.value===form.dataset.home?form.dataset.homeSection:'';});
+    updateAction();
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      if(saving)return;
+      const item=findItem(form.dataset.kistologyMovement);
+      if(!item||!movementEnabled||!item.isActive)return;
+      const val=name=>String(form.elements[name].value||'').trim()||null;
+      const eventTime=val('event');
+      const parsed=eventTime?new Date(eventTime):null;
+      if(parsed&&(Number.isNaN(parsed.getTime())||parsed.getTime()>Date.now())){feedback.textContent='Ungültiger Zeitpunkt.';return;}
+      const payload={p_id:item.id,p_action:action.value,p_expected_updated_at:item.updatedAt,
+        p_purpose:val('purpose'),p_location:val('location'),p_recipient:val('recipient'),p_note:val('note'),
+        p_container:container.disabled?null:val('container'),p_section:section.disabled?null:val('section'),p_event_at:parsed?parsed.toISOString():null};
+      const encoded=JSON.stringify(payload);
+      if(encoded!==lastPayload){
+        if(action.value==='retire'&&!window.confirm('Diesen Gegenstand dauerhaft ausbuchen? Die Historie bleibt erhalten.'))return;
+        requestId=crypto.randomUUID();lastPayload=encoded;
+      }
+      saving=true;const button=form.querySelector('button[type="submit"]');button.disabled=true;
+      feedback.textContent='Wird gespeichert …';
+      try{
+        const client=getSupabaseClient();
+        const result=await client.rpc(MOVE_RPC,{...payload,p_request_id:requestId});
+        if(result?.error)throw result.error;
+        if(!result?.data?.ok)throw new Error('Keine Bestätigung der Datenbank.');
+        movementNotice='Bewegung gespeichert. Bestand wird neu geladen.';
+        query='';activeBoxId=null;expandedItemId=null;
+        try{
+          await fetchSnapshot();
+          const saved=findItem(item.id);
+          movementNotice='Bewegung gespeichert: '+(saved?.status||result.data.status||'bestätigt');
+          if(isOpen()){renderShell();if(saved)openDetail(saved.id);}
+        }catch(_){
+          movementNotice='Bewegung gespeichert, aber Bestand konnte nicht neu geladen werden. Bitte erneut laden.';
+          if(isOpen())renderShell();
+        }
+      }catch(error){feedback.textContent='Speicherung nicht bestätigt: '+(error?.message||String(error));}
+      finally{saving=false;button.disabled=false;}
+    });
+  }
+
   function matchingItems(){
     const q=normalize(query.trim());
     if(!q)return [];
-    return allItems().filter(item=>normalize(item.name).includes(q));
+    return allItems().filter(item=>normalize(item.name).includes(q)||normalize(item.id)===q);
   }
 
   function findItem(itemId){return allItems().find(item=>item.id===itemId)||null;}
-  function findBox(boxId){return BOXES.find(box=>box.id===boxId)||null;}
+  function findBox(boxId){return [...BOXES,...GROUPS].find(box=>box.id===boxId)||null;}
 
   function renderLoading(){
     const content=document.querySelector(`#${ROOT_ID} [data-kistology-content-v539]`);
     if(!content)return;
-    content.innerHTML=`<section class="mod-kistology-regal-v535" data-kistology-view-v539="loading"><div class="mod-kistology-section-head-v535"><div><span>SUPABASE SNAPSHOT</span><strong>KISTEN WERDEN GELADEN</strong></div><small>NUR LESEN</small></div><div class="mod-kistology-empty-v535">Echte Kisten werden geladen …</div></section>`;
+    content.innerHTML=`<section class="mod-kistology-regal-v535" data-kistology-view-v539="loading"><div class="mod-kistology-section-head-v535"><div><span>SUPABASE SNAPSHOT</span><strong>KISTEN WERDEN GELADEN</strong></div><small>SUPABASE</small></div><div class="mod-kistology-empty-v535">Echte Kisten werden geladen …</div></section>`;
   }
 
   function renderError(){
@@ -245,6 +357,7 @@
     expandedItemId=null;
     content.innerHTML=`<section class="mod-kistology-regal-v535" data-kistology-view-v539="regal">
       <div class="mod-kistology-section-head-v535"><div><span>REGALANSICHT</span><strong>${BOXES.length} KISTEN · ${snapshotMeta.items} GEGENSTÄNDE</strong></div><small>ECHTER SNAPSHOT</small></div>
+      <div class="mod-kistology-movement-groups">${GROUPS.filter(box=>box.items.length||box.id==='__out').map(box=>`<button type="button" class="mod-kistology-back-v535" data-kistology-box-v539="${esc(box.id)}">${esc(box.name)} · ${box.items.length}</button>`).join('')}</div>
       <div class="mod-kistology-shelf-v535">${BOXES.map(boxCard).join('')}</div>
       <div class="mod-kistology-footnote-v535">GUTE DINGE HABEN IHREN PLATZ.</div>
     </section>`;
@@ -267,6 +380,7 @@
       const details=card.querySelector('.mod-kistology-item-details-wrap-v539');
       toggle?.setAttribute('aria-expanded',expanded?'true':'false');
       details?.setAttribute('aria-hidden',expanded?'false':'true');
+      if(details)details.inert=!expanded;
     });
     if(scroll&&expandedIndex>=0){
       const target=cards[expandedIndex];
@@ -277,6 +391,7 @@
   function toggleItem(itemId){
     const item=findItem(itemId);
     if(!item||item.boxId!==activeBoxId)return false;
+    if(saving)return false;
     expandedItemId=expandedItemId===itemId?null:itemId;
     syncExpandedDom({scroll:!!expandedItemId});
     return true;
@@ -295,11 +410,12 @@
         <small class="mod-kistology-openbox-count-v539">${box.items.length} Gegenstände</small>
         <div class="mod-kistology-category-chips-v539">${categoryChips(box)}</div>
       </div></div>
-      <div class="mod-kistology-section-head-v535"><div><span>INHALT DER KISTE</span><strong>${box.items.length} EINTRÄGE</strong></div><small>DURCHWÜHLEN</small></div>
+      <div class="mod-kistology-section-head-v535"><div><span>${box.virtual?'GEGENSTÄNDE':'INHALT DER KISTE'}</span><strong>${box.items.length} EINTRÄGE</strong></div><small>DURCHWÜHLEN</small></div>
       <div class="mod-kistology-stack-v535 mod-kistology-stack-v539">${box.items.map(item=>itemCard(item,{expanded:item.id===expandedItemId})).join('')}</div>
     </section>`;
     content.querySelector('[data-kistology-back-v539]')?.addEventListener('click',()=>{activeBoxId=null;expandedItemId=null;renderShelf();});
     content.querySelectorAll('[data-kistology-item-toggle-v539]').forEach(button=>button.addEventListener('click',()=>toggleItem(button.dataset.kistologyItemToggleV539)));
+    content.querySelectorAll('[data-kistology-movement]').forEach(form=>bindMovementForm(form));
     syncExpandedDom({scroll:!!expandedItemId});
   }
 
@@ -309,7 +425,7 @@
     const results=matchingItems();
     content.innerHTML=`<section class="mod-kistology-search-results-v535" data-kistology-view-v539="search">
       <div class="mod-kistology-section-head-v535"><div><span>SUCHERGEBNISSE</span><strong>${results.length} TREFFER</strong></div><small>„${esc(query)}“</small></div>
-      <div class="mod-kistology-results-v535">${results.length?results.map(item=>`<button type="button" class="mod-kistology-result-v535 mod-kistology-result-button-v539" data-kistology-result-v539="${esc(item.id)}"><div class="mod-kistology-result-marker-v535"></div><div class="mod-kistology-result-main-v535"><h4>${esc(item.name)}</h4></div><span class="mod-kistology-result-arrow-v539" aria-hidden="true">›</span></button>`).join(''):'<div class="mod-kistology-empty-v535">Nichts gefunden. Selbst das Chaos hat Grenzen.</div>'}</div>
+      <div class="mod-kistology-results-v535">${results.length?results.map(item=>`<button type="button" class="mod-kistology-result-v535 mod-kistology-result-button-v539" data-kistology-result-v539="${esc(item.id)}"><div class="mod-kistology-result-marker-v535"></div><div class="mod-kistology-result-main-v535"><h4>${esc(item.name)}</h4><small>${esc(item.status)}${item.boxCode?' · '+esc(item.boxCode):''}</small></div><span class="mod-kistology-result-arrow-v539" aria-hidden="true">›</span></button>`).join(''):'<div class="mod-kistology-empty-v535">Nichts gefunden. Selbst das Chaos hat Grenzen.</div>'}</div>
     </section>`;
     content.querySelectorAll('[data-kistology-result-v539]').forEach(button=>button.addEventListener('click',()=>openDetail(button.dataset.kistologyResultV539,'search')));
   }
@@ -326,9 +442,10 @@
     const root=document.getElementById(ROOT_ID);
     if(!root)return false;
     root.innerHTML=`<div class="mod-kistology-head-v535"><div class="mod-kistology-brand-v535"><div class="mod-kistology-kicker-v535">MASTER OF DISASTER // INVENTAR</div><h2>KISTOLOGY</h2><p>Inventar · Lagerorte · Fundstücke</p></div><span class="mod-kistology-preview-v535">SNAPSHOT</span></div>
-      <div class="mod-kistology-searchbar-v535"><span aria-hidden="true"></span><input type="search" data-kistology-search-v539 autocomplete="off" placeholder="Gegenstand suchen" aria-label="Kistology Gegenstände durchsuchen" ${loadState==='ready'?'':'disabled'}><button type="button" data-kistology-clear-v539 aria-label="Suche löschen">×</button></div>
+      <div class="mod-kistology-searchbar-v535"><span aria-hidden="true"></span><input type="search" data-kistology-search-v539 autocomplete="off" placeholder="Gegenstand oder Inventarnummer suchen" aria-label="Kistology Gegenstände durchsuchen" ${loadState==='ready'?'':'disabled'}><button type="button" data-kistology-clear-v539 aria-label="Suche löschen">×</button></div>
+      <div role="status" class="mod-kistology-movement-notice">${esc(movementNotice)}</div>
       <div class="mod-kistology-content-v535" data-kistology-content-v539></div>
-      <div class="mod-kistology-data-note-v535">V539 · SUPABASE-SNAPSHOT · NUR LESEN · QUELLE BLEIBT MEGA-SORTIERUNG</div>`;
+      <div class="mod-kistology-data-note-v535">${movementEnabled?'BEWEGUNGSVERWALTUNG · SUPABASE':'SUPABASE-SNAPSHOT · NUR LESEN'} · QUELLE BLEIBT MEGA-SORTIERUNG</div>`;
     const input=root.querySelector('[data-kistology-search-v539]');
     input.value=query;
     input.addEventListener('input',()=>{query=input.value;activeBoxId=null;expandedItemId=null;renderContent();});
@@ -381,7 +498,7 @@
     const root=document.getElementById(ROOT_ID);if(root){root.hidden=false;root.setAttribute('aria-hidden','false');}
     activeBoxId=null;expandedItemId=null;query='';
     renderShell();
-    if(loadState==='idle'||loadState==='error')fetchSnapshot().catch(()=>{});
+    if(!saving)fetchSnapshot().catch(()=>{});
     try{window.__modFixedAppHeaderV475?.updateHeight?.();}catch(_){}
     try{window.scrollTo?.({top:0,left:0,behavior:'instant'});}catch(_){try{window.scrollTo?.(0,0);}catch(__){}}
     return 'kistology';
@@ -412,13 +529,13 @@
 
   const publicApi={
     version:VERSION,open,close,openBox,openDetail,toggleItem,patchHub,patchLauncher,render:renderShell,
-    reload:()=>{loadState='idle';BOXES=[];return fetchSnapshot();},isOpen,
+    reload:()=>{loadState='idle';BOXES=[];GROUPS=[];return fetchSnapshot();},isOpen,
     getSnapshotMeta:()=>({...snapshotMeta}),getBoxes:()=>BOXES.map(box=>({...box,items:box.items.map(item=>({...item}))})),
-    readonlySnapshotV603:true,realSupabaseSnapshotV603:true,sourceInventoryIdsHiddenV603:true,noInventoryWritesV603:true,
+    get readonlySnapshotV603(){return !movementEnabled;},realSupabaseSnapshotV603:true,sourceInventoryIdsHiddenV603:true,get noInventoryWritesV603(){return !movementEnabled;},
     exactAssignedCategoriesV603:true,frequencyCategoryRankingRemovedV603:true,boxCodeSingleBadgeV603:true,
-    containerTypeAndDimensionsHiddenV603:true,objectNameOnlySearchV603:true,inlineItemDetailsV603:true,
+    containerTypeAndDimensionsHiddenV603:true,objectNameOnlySearchV603:false,inlineItemDetailsV603:true,
     singleExpandedItemV603:true,searchJumpsToExpandedItemV603:true,permanentCardOffsetsRemovedV603:true,
-    inventoryPersistenceUntouched:true,todoDataUntouched:true,sportHealthHookPreserved:true,homeNavigationPreserved:true
+    inventoryPersistenceUntouched:false,todoDataUntouched:true,sportHealthHookPreserved:true,homeNavigationPreserved:true
   };
 
   window.__modKistologyV603=publicApi;

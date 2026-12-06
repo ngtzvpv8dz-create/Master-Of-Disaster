@@ -16,7 +16,7 @@
       SUPABASE,
       './supabase-config.js?v=609',
       './app.js?v=609',
-      './remote-commands.js?v=20261205-v956-shopping-reconciliation',
+      './remote-commands.js?v=20261206-v957-kistology-movements',
       './remote-historical-archive-import-v541.js?v=640-staged-bridge',
       './segment-active-duration-v487.js?v=487-1528',
       './segment-duration-v444.js?v=446-1228',
@@ -52,27 +52,27 @@
       SUPABASE,
       './supabase-config.js?v=609',
       './supabase-client-lite-v593.js?v=593',
-      './food-stock-resolver-v746.js?v=20261205-v956-shopping-reconciliation',
-      './food-freshness-v913.js?v=20261205-v956-shopping-reconciliation',
-      './food-v544.js?v=20261205-v956-shopping-reconciliation',
-      './food-nutrition-v711.js?v=20261205-v956-shopping-reconciliation',
-      './food-extra-snacks-v828.js?v=20261205-v956-shopping-reconciliation','./food-planned-extras-v880.js?v=890-safe-anchor'
+      './food-stock-resolver-v746.js?v=20261206-v957-kistology-movements',
+      './food-freshness-v913.js?v=20261206-v957-kistology-movements',
+      './food-v544.js?v=20261206-v957-kistology-movements',
+      './food-nutrition-v711.js?v=20261206-v957-kistology-movements',
+      './food-extra-snacks-v828.js?v=20261206-v957-kistology-movements','./food-planned-extras-v880.js?v=890-safe-anchor'
     ],
     shopping:[
       SUPABASE,
       './supabase-config.js?v=609',
       './supabase-client-lite-v593.js?v=593',
-      './food-stock-resolver-v746.js?v=20261205-v956-shopping-reconciliation',
-      './food-freshness-v913.js?v=20261205-v956-shopping-reconciliation',
-      './food-v544.js?v=20261205-v956-shopping-reconciliation',
-      './food-nutrition-v711.js?v=20261205-v956-shopping-reconciliation',
-      './shopping-v678.js?v=20261205-v956-shopping-reconciliation'
+      './food-stock-resolver-v746.js?v=20261206-v957-kistology-movements',
+      './food-freshness-v913.js?v=20261206-v957-kistology-movements',
+      './food-v544.js?v=20261206-v957-kistology-movements',
+      './food-nutrition-v711.js?v=20261206-v957-kistology-movements',
+      './shopping-v678.js?v=20261206-v957-kistology-movements'
     ],
     kistology:[
       SUPABASE,
       './supabase-config.js?v=609',
       './supabase-client-lite-v593.js?v=593',
-      './kistology-v603.js?v=609-current'
+      './kistology-v603.js?v=20261206-v957-kistology-movements'
     ],
     finance:[
       SUPABASE,
@@ -154,13 +154,13 @@
       './todo-stability-v603.js?v=609-current'
     ],
     sport:['./sport-v626.js?v=847-history-edit-verified','./sport-circuit-v682.js?v=683-active-priority'],
-    food:['./food-freshness-v913.js?v=20261205-v956-shopping-reconciliation',
-      './food-v544.js?v=20261205-v956-shopping-reconciliation',
-      './food-nutrition-v711.js?v=20261205-v956-shopping-reconciliation','./food-extra-snacks-v828.js?v=20261205-v956-shopping-reconciliation','./food-planned-extras-v880.js?v=890-safe-anchor'],
-    shopping:['./food-freshness-v913.js?v=20261205-v956-shopping-reconciliation',
-      './food-v544.js?v=20261205-v956-shopping-reconciliation',
-      './food-nutrition-v711.js?v=20261205-v956-shopping-reconciliation','./shopping-v678.js?v=20261205-v956-shopping-reconciliation'],
-    kistology:['./kistology-v603.js?v=609-current'],
+    food:['./food-freshness-v913.js?v=20261206-v957-kistology-movements',
+      './food-v544.js?v=20261206-v957-kistology-movements',
+      './food-nutrition-v711.js?v=20261206-v957-kistology-movements','./food-extra-snacks-v828.js?v=20261206-v957-kistology-movements','./food-planned-extras-v880.js?v=890-safe-anchor'],
+    shopping:['./food-freshness-v913.js?v=20261206-v957-kistology-movements',
+      './food-v544.js?v=20261206-v957-kistology-movements',
+      './food-nutrition-v711.js?v=20261206-v957-kistology-movements','./shopping-v678.js?v=20261206-v957-kistology-movements'],
+    kistology:['./kistology-v603.js?v=20261206-v957-kistology-movements'],
     finance:['./finance-v552.js?v=609-current','./finance-data-v553.js?v=878-finance-collapsible-sections'],
     denkfabrik:['./denkfabrik-v752.js?v=760-clear-roles'],
     backstage:['./backstage-v531.js?v=609','./project-history-v452.js?v=452-1501']

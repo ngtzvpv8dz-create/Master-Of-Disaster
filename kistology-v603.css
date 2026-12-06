@@ -926,3 +926,20 @@ body.mod-kistology-v535 #appFixedTopV475::before{background:#101318}
   .mod-kistology-openbox-name-v539{font-size:.70rem}
 }
 
+
+/* KIST-011 movement controls: scoped to the lazy Kistology area. */
+#modKistologyV535 .mod-kistology-movement-groups{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#modKistologyV535 .mod-kistology-movement-groups button{white-space:normal;flex:1 1 140px;text-align:left}
+#modKistologyV535 .mod-kistology-movement-form{display:grid;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid #44404b}
+#modKistologyV535 .mod-kistology-movement-form label{display:grid;gap:4px;color:#e5e2e8;font-size:.85rem;font-weight:600;min-width:0}
+#modKistologyV535 .mod-kistology-movement-form input,#modKistologyV535 .mod-kistology-movement-form select,#modKistologyV535 .mod-kistology-movement-form textarea{box-sizing:border-box;width:100%;min-width:0;max-width:100%;border:1px solid #615568;border-radius:8px;background:#1a1920;color:#f5f2f7;padding:9px;font:inherit;font-size:16px;min-height:44px}
+#modKistologyV535 .mod-kistology-movement-form [data-kistology-destination]:not([hidden]){display:grid;gap:10px}
+#modKistologyV535 .mod-kistology-movement-form [hidden]{display:none!important}
+#modKistologyV535 .mod-kistology-movement-form button{min-height:44px;white-space:normal}
+#modKistologyV535 .mod-kistology-movement-form button:disabled{opacity:.5}
+#modKistologyV535 .mod-kistology-movement-notice:not(:empty),#modKistologyV535 [data-kistology-movement-feedback]:not(:empty){padding:8px;color:#efacd0;overflow-wrap:anywhere}
+#modKistologyV535 .mod-kistology-movement-notice:empty,#modKistologyV535 [data-kistology-movement-feedback]:empty{display:none}
+#modKistologyV535 .mod-kistology-movement-history{margin-top:12px}
+#modKistologyV535 .mod-kistology-movement-history summary{cursor:pointer;color:#efacd0;padding:8px 0}
+#modKistologyV535 .mod-kistology-movement-history-entry{border-top:1px solid #44404b;padding:6px 0}
+#modKistologyV535 .mod-kistology-item-card-v539.is-expanded .mod-kistology-item-details-wrap-v539{max-height:none;overflow:visible}
