@@ -942,6 +942,40 @@
     return null;
   }
 
+  // Display only: a purchase lot may contain multiple drained-weight cans.
+  // Never split a booking row or change its lot ID merely to explain packages.
+  function familyAllocationDrainedPackSize(lot,targetUnit){
+    const basis=lot?.batch_data?.quantity_basis;
+    const weight=Number(lot?.batch_data?.drained_weight_g);
+    const pack=familyAllocationConvertQuantity(Number(lot?.package_quantity)||0,lot?.package_unit,targetUnit);
+    const drained=familyAllocationConvertQuantity(weight,'g',targetUnit);
+    return basis==='drained_weight'&&Number.isFinite(weight)&&weight>0&&pack>0&&Math.abs(pack-drained)<0.0001?pack:null;
+  }
+
+  function familyAllocationDrainedPackHint(quantity,offset,pack,unit){
+    const epsilon=0.0001;
+    if(!(quantity>0)||!(pack>0)||!Number.isFinite(offset)||offset<0)return '';
+    let left=quantity;
+    let used=offset%pack;
+    if(used<epsilon||pack-used<epsilon)used=0;
+    const chunks=[];
+    if(used>epsilon){
+      const fromRest=Math.min(left,pack-used);
+      const rest=pack-used-fromRest;
+      chunks.push(fmtQty(fromRest,unit)+' aus voraussichtlich angebrochener Dose (vorherige Planung'+(rest>epsilon?', danach '+fmtQty(rest,unit)+' Rest':'')+')');
+      left-=fromRest;
+    }
+    const whole=Math.floor((left+epsilon)/pack);
+    if(whole>0){
+      chunks.push(whole===1?'1 Dose vollständig ('+fmtQty(pack,unit)+')':whole+' Dosen vollständig (je '+fmtQty(pack,unit)+')');
+      left-=whole*pack;
+    }
+    if(left>epsilon){
+      chunks.push(fmtQty(left,unit)+' aus '+(whole>0||used>epsilon?'weiterer':'einer neuen')+' Dose ('+fmtQty(pack-left,unit)+' Rest)');
+    }
+    return chunks.join(' + ');
+  }
+
   function familyAllocationLotQuantity(lot,stock,targetUnit){
     const stockUnit=String(stock?.unit||'').trim();
     let total=0;
@@ -1005,15 +1039,17 @@
       const physicalLabel=chicken
         ?'Hähnchenbrustfilet · Kauf '+(entry.lot.purchased_on?fmtDate(String(entry.lot.purchased_on).slice(0,10)):'unbekannt')
         :familyAllocationProductText(product,stock);
+      const drainedPack=!entry.frozen?familyAllocationDrainedPackSize(entry.lot,targetUnit):null;
       const status=freezer?.status==='thawed'?' · aufgetaut'
         :freezer?.status==='thawing'?' · Auftauen läuft'
         :entry.frozen?' · TK-Portion'
-        :entry.kind==='opened'?' · angebrochene Packung':' · neue Packung';
+        :entry.kind==='opened'?(drainedPack?' · angebrochene Dose':' · angebrochene Packung'):(drainedPack?'':' · neue Packung');
       const lotDate=String(entry.lot.purchased_on||'').slice(0,10);
       const lotDateLabel=lotDate?' · Kauf '+fmtDate(lotDate):' · Kaufdatum unbekannt';
       segments.push({quantity:entry.quantity,label:physicalLabel+status+
         (chicken?'':lotDateLabel),
         lotId:String(entry.lot.id||''),
+        drainedPack:entry.kind==='new'?drainedPack:null,
         // 'previously frozen and already thawed' is not a new thaw task.
         frozen:entry.frozen,
         indivisible:entry.frozen&&!entry.thaw&&familyFrozenFirstFor(stock)});
@@ -1028,15 +1064,18 @@
       if(skip>=segmentQty-.0001){skip=Math.max(0,skip-segmentQty);continue;}
       const available=Math.max(0,segmentQty-skip);
       const partiallyConsumed=skip>0.0001;
+      const segmentOffset=skip;
       skip=0;
       // Frozen physical packs cannot be split before thawing.
       if(segment.indivisible&&(partiallyConsumed||available>remaining+0.0001))continue;
       const quantity=Math.min(available,remaining);
       if(quantity<=0)continue;
+      const packHint=segment.drainedPack?familyAllocationDrainedPackHint(quantity,segmentOffset,segment.drainedPack,targetUnit):'';
+      const displayLabel=segment.label+(packHint?' · '+packHint:'');
       const previous=parts[parts.length-1];
-      if(previous&&previous.label===segment.label&&previous.frozen===segment.frozen&&
+      if(previous&&previous.label===displayLabel&&previous.frozen===segment.frozen&&
          previous.lotId===segment.lotId)previous.quantity+=quantity;
-      else parts.push({label:segment.label,quantity,frozen:segment.frozen,lotId:segment.lotId||null});
+      else parts.push({label:displayLabel,quantity,frozen:segment.frozen,lotId:segment.lotId||null});
       remaining-=quantity;
     }
 
@@ -1277,8 +1316,9 @@
       const frozen=lot?frozenStorageLocation(lot.storage_location):part?.frozen===true||(stock&&familyRowMode(stock)==='frozen');
       const savedLabel=String(part?.label||'').trim();
       const date=lot?.purchased_on?fmtDate(String(lot.purchased_on).slice(0,10)):'unbekannt';
+      const drainedPack=lot&&!frozen?familyAllocationDrainedPackSize(lot,unit):null;
       const label=lot
-        ?familyAllocationProductText(product,stock)+' · '+(frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit)
+        ?familyAllocationProductText(product,stock)+' · '+(drainedPack?'Charge (je Dose '+fmtQty(drainedPack,unit)+' Abtropfgewicht)':frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+(drainedPack?'':' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit))
         :savedLabel||fallback;
       return {inventoryId,label,quantity,unit,frozen,lotId,productId,manual:true};
     }).filter(Boolean);
