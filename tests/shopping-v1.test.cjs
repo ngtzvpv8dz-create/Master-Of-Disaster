@@ -209,8 +209,10 @@ test('next recipe date includes grams, not the monthly stockup amount',()=>{
   ]};
   sh.state.general=[{id:'h',label:'Hähnchenbrustfilet',quantity:1280,unit:'g',category:'Lebensmittel',source:'food-stockup',status:'later',needed_by:'2026-12-03',notes:'Sofort portionsweise einfrieren.'}];
   const row=sh.buildRows().find(r=>r.id==='general:h');
-  assert.equal(row.section,'later');
-  assert.match(sh.shoppingCompactDescription(row),/08\.12\. · 165 g/);
+  assert.equal(row.section,'stockup');
+  assert.match(row.primary,/408 g/);
+  assert.match(sh.shoppingCompactDescription(row),/14\.12\./);
+  assert.equal(sh.buildRows().find(r=>r.source==='food-gap').section,'later');
 });
 test('Phase 3 has only receipt state; legacy and new receipt links counted once',()=>{
   const {sh}=decemberModules();
@@ -239,4 +241,21 @@ test('confirmed Saturday breakfast shopping override prevents a false checkout b
   sh.state.food.extraShoppingDays=d.extraShoppingDays;
   assert.equal(!!sh.buildRows().find(r=>r.label==='Möhren, frisch').blockPurchase,false);
   assert.equal(freshness.purchaseAllowed('2026-12-12','2026-12-12','breakfast',d.extraShoppingDays),false);
+});
+
+test('optional reserve does not hide current deficit and recalculates stale amount',()=>{
+  const {sh}=decemberModules();
+  const gap=(date,q)=>({label:'Hähnchenbrustfilet',unit:'g',missing:q,required:q,available:0,buyFrom:date,shortageDate:date,uses:[{date,quantity:q}]});
+  sh.state.food={gaps:[gap('2026-12-05',100),gap('2026-12-09',408)],inventory:[],manualFood:[],cartKeys:[],mealPlanVerified:true,plannedShoppingUses:[{name:'Hähnchenbrustfilet',date:'2026-12-09',quantity:408,unit:'g'}]};
+  sh.state.general=[{id:'h',label:'Hähnchenbrustfilet',quantity:1280,unit:'g',category:'Lebensmittel',source:'food-stockup',status:'now',needed_by:'2026-12-05'}];
+  let rows=sh.buildRows();
+  assert.equal(rows.find(r=>r.section==='now').foodAction.stockQuantity,100);
+  assert.equal(rows.find(r=>r.section==='later').foodAction.stockQuantity,408);
+  assert.equal(rows.find(r=>r.section==='stockup').checkoutOverrideQuantity,408);
+  sh.state.food.gaps=[gap('2026-12-09',408)];
+  rows=sh.buildRows();
+  assert.equal(rows.filter(r=>r.section==='now').length,0);
+  assert.equal(rows.find(r=>r.section==='stockup').checkoutOverrideQuantity,408);
+  sh.state.food.gaps=[];
+  assert.equal(sh.buildRows().filter(r=>r.section==='stockup').length,0);
 });
