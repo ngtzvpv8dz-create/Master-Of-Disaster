@@ -6,7 +6,7 @@
   'use strict';
   if(window.__modShoppingV678)return;
 
-  const VERSION='V919';
+  const VERSION='V957';
   const ROOT_ID='modShoppingV643';
   const BODY_CLASS='mod-shopping-v643';
   const SURFACE_CLASS='mod-shopping-surface-v643';
@@ -652,7 +652,7 @@
         if(!stillNeeded)return;
       }
       const shoppingDate=effectiveShoppingDate(item.needed_by);
-      const section=item.status==='cart'?'cart':item.status==='extra'?'extra'
+      const section=item.status==='cart'?'cart':item.source==='food-stockup'?'stockup':item.status==='extra'?'extra'
         :shoppingDate&&shoppingDate>todayIso()?'later':'now';
       const quantity=item.quantity!==null&&item.quantity!==undefined?fmtQty(item.quantity,item.unit||''):'';
       const isStockup=item.source==='food-stockup';
@@ -865,6 +865,31 @@
       'lasagna_sheets','canned_corn','canned_chickpeas','canned_pineapple',
       'oregano','tomato_salsa','coconut_flakes','tender_oats','isoclear_fresh_cherry','frozen_hokkaido'
     ]);
+    // #540: Optional forecasts cannot act as purchases before user selection.
+    const reserveFamilies=new Set([...stockStable,'milk_15','chicken_breast','lean_beef_mince','turkey_breast']);
+    const reserves=new Map();
+    for(const gap of food.gaps||[]){
+      const key=foodGapKey(gap),date=effectiveShoppingDate(gap.buyFrom);
+      if(cartSet.has(key)||pendingCheckoutKeys.has(key)||purchasedSubstitutionKeys.has(key)||!date||date<=todayIso()||gap.stockUnverified)continue;
+      const family=shoppingFamily(shoppingFamilyLabel(gap.label)),q=Number(gap.missing),unit=String(gap.unit||'');
+      if(!family||!unit||!(q>0))continue;
+      const k=family+'|'+unit;
+      if(!reserves.has(k))reserves.set(k,[]);
+      reserves.get(k).push({q,date:gap.shortageDate||date});
+    }
+    for(let idx=rows.length-1;idx>=0;idx--){
+      const row=rows[idx];if(row.section!=='stockup')continue;
+      const family=shoppingFamily(row.label),unit=String(row.general?.unit||''),stored=Number(row.general?.quantity);
+      if(!reserveFamilies.has(family)||!unit||!(stored>0)){rows.splice(idx,1);continue;}
+      if(food.mealPlanVerified!==true){row.stockupUnverified=true;row.primary='Vorratsmenge prüfen';continue;}
+      const gaps=reserves.get(family+'|'+unit)||[];
+      gaps.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+      const q=Math.min(stored,gaps.reduce((n,g)=>n+g.q,0));
+      if(!(q>0)){rows.splice(idx,1);continue;}
+      row.stockupFirstGap=gaps.find(g=>g.q>0)?.date||null;
+      let left=q;for(const g of gaps){const used=Math.min(left,g.q);g.q-=used;left-=used;}
+      row.checkoutOverrideQuantity=q;row.checkoutOverrideUnit=unit;row.primary='Optional '+fmtQty(q,unit);
+    }
     const providerCapacity=(row,family)=>{
       const q=Number(row.general?.quantity)||0;
       const unit=String(row.general?.unit||'').trim();
@@ -885,7 +910,7 @@
       const capacity=family?providerCapacity(row,family):null;
       return {row,family,capacity,remaining:capacity?.amount||0,
         unit:capacity?.unit||'',estimated:capacity?.estimated||false,
-        shopDate:row.buyFrom||effectiveShoppingDate(row.general?.needed_by)||todayIso()};
+        shopDate:row.general?.source==='food-stockup'&&row.general?.return_status==='extra'&&row.inCart?todayIso():(row.buyFrom||effectiveShoppingDate(row.general?.needed_by)||todayIso())};
     });
     const dayDifference=(a,b)=>{
       const left=Date.parse(String(a)+'T12:00:00Z');
@@ -908,6 +933,7 @@
       // A later purchase cannot cover an earlier meal. Fresh food is short-lived.
       const candidates=providers.filter(entry=>{
         if(entry.family!==family)return false;
+        if(entry.row.general?.source==='food-stockup'&&entry.row.general?.return_status==='extra'&&row.section==='now')return false;
         const days=dayDifference(needed,entry.shopDate);
         if(days<0)return false;
         const notes=String(entry.row.general?.notes||'').toLocaleLowerCase('de-DE');
@@ -962,7 +988,7 @@
       }
       // Same product + same shop window: combine the shortfall into the
       // existing purchase line, including the checkout quantity.
-      const sameUnit=candidates.find(entry=>entry.unit===unit&&!(food.extraShoppingDays||[]).some(extra=>{
+      const sameUnit=candidates.find(entry=>entry.unit===unit&&!(entry.row.general?.source==='food-stockup'&&entry.row.general?.return_status==='extra')&&!(food.extraShoppingDays||[]).some(extra=>{
         const date=String(extra.shopping_date||'');
         return date>entry.shopDate&&date<=String(row.buyFrom||todayIso());
       }));
@@ -987,12 +1013,13 @@
     // Only proven slot violations / unused automatic stockups are checkout-blocking.
     const freshness=window.ModFoodFreshnessV913;
     included.forEach(row=>{
+      if(row.stockupUnverified){row.blockPurchase=true;return;}
       if(!freshness)return;
       const gap=row.source==='food-gap'
         ?(food.gaps||[]).find(item=>foodGapKey(item)===row.key):null;
       const issues=[
         ...(gap?freshness.gapIssues(gap,state.products||[],food.extraShoppingDays||[]):[]),
-        ...freshness.stockupIssues(row,food.plannedShoppingUses||[],name=>shoppingFamily(shoppingFamilyLabel(name||'')),food.extraShoppingDays||[])
+        ...freshness.stockupIssues(row.section==='stockup'||(row.general?.source==='food-stockup'&&row.general?.return_status==='extra'&&row.inCart)?{...row,general:{...row.general,needed_by:todayIso()}}:row,food.plannedShoppingUses||[],name=>shoppingFamily(shoppingFamilyLabel(name||'')),food.extraShoppingDays||[])
       ];
       row.freshnessIssues=issues;
       row.blockPurchase=issues.some(issue=>issue.block)||Boolean(row.unmatchedPlannedPurchase);
@@ -1025,6 +1052,7 @@
   // V864: Shopping is an action list, not the recipe-planning audit.
   // The detailed timeline stays in calculations, but one upcoming use is enough.
   function shoppingCompactDescription(row){
+    if(row.section==='stockup')return row.stockupUnverified?'Optional · Planung nicht verifiziert': ['Kein Pflichtkauf',row.stockupFirstGap?'Erster späterer Fehlbedarf: '+fmtDate(row.stockupFirstGap):'',/(?:hahnchenbrust|rinderhack|putenbrust)/.test(shoppingNormalize(row.label))?'Portionsweise einfrieren, nur bei Gefrierplatz':''].filter(Boolean).join('\n');
     const fromPlanning=row.source==='food-gap'
       ||row.source==='food-manual'
       ||String(row.general?.source||'').startsWith('food-');
@@ -1137,7 +1165,7 @@
       ?'<button type="button" class="is-quiet" data-shopping-delete="'+esc(row.id)+'">Entfernen</button>'
       :'';
 
-    const substituteAction=row.section!=='later'&&row.section!=='extra'
+    const substituteAction=row.section!=='later'&&row.section!=='extra'&&row.section!=='stockup'
       ?'<button type="button" class="'+(row.substitution?'is-substitute-v698':'')+'" data-shopping-substitute="'+esc(row.id)+'">'+(row.substitution?'Ersatz ändern':'Ersatz')+'</button>'
       :'';
 
@@ -1708,6 +1736,7 @@
     const nonFoodNow=now.filter(row=>row.category==='Non-Food');
     const regularNow=now.filter(row=>row.category!=='Non-Food');
     const extra=rows.filter(row=>row.section==='extra');
+    const stockup=rows.filter(row=>row.section==='stockup');
     const later=rows.filter(row=>row.section==='later');
     const cart=rows.filter(row=>row.section==='cart');
     const reviewCount=(state.reviews||[]).length;
@@ -1722,7 +1751,8 @@
       +overdueFoodWarningMarkup()
       +'<div class="shopping-sections-v643">'
       +sectionMarkup('now','PHASE 1 · EINKAUFEN','jetzt relevant',regularNow,addEntryActionMarkup())
-      +optionalTreatMarkup()
+      +sectionMarkup('stockup','ZUSÄTZLICHE VORRATSKÄUFE · OPTIONAL','Nicht bis zum nächsten Einkauf benötigt · freiwillig vorziehen',stockup)
+       +optionalTreatMarkup()
       +(nonFoodNow.length?sectionMarkup('nonfood','NON-FOOD · HEUTE','Haushalt · Pflege · Reinigung',nonFoodNow,addEntryActionMarkup()):'')
       +sectionMarkup('extra','EXTRAS · OHNE KAUFTERMIN','Nicht Food · dauerhaft gesammelt',extra,addEntryActionMarkup())
       +laterSectionMarkup(later)
@@ -2946,7 +2976,11 @@
         await updateGeneral(item.id,{status:item.return_status||'now',return_status:null});
       }else{
         const returnStatus=item.status==='later'?'later':item.status==='extra'?'extra':'now';
-        await updateGeneral(item.id,{status:'cart',return_status:returnStatus});
+        if(row.section==='stockup'){
+          if(!(row.checkoutOverrideQuantity>0))throw new Error('Vorratsmenge zuerst prüfen.');
+          const meat=/(?:hahnchenbrust|rinderhack|putenbrust)/.test(shoppingNormalize(row.label)),notes=String(item.notes||'');
+          await updateGeneral(item.id,{status:'cart',return_status:'extra',quantity:row.checkoutOverrideQuantity,...(meat&&!/einfrier/i.test(notes)?{notes:[notes,'Freiwilliger Vorratskauf: portionsweise einfrieren.'].filter(Boolean).join('\n')}: {})});
+        }else await updateGeneral(item.id,{status:'cart',return_status:returnStatus});
       }
       return;
     }
