@@ -45,6 +45,7 @@ const fixture={
     {id:'monster',active:true,brand:'Monster Energy',product_name:'Monster Energy Zero Sugar Original 500 ml',category:'Getränke',package_unit:'ml',package_quantity:500,nutrition_per_100:{energy_kcal:3.4},retailer:'ALDI Nord'}
   ],
   general:[
+    {id:'stockup',label:'Hähnchenbrustfilet',quantity:1280,unit:'g',source:'food-stockup',status:'now',category:'Lebensmittel',needed_by:'2026-11-18',notes:'Portionsweise einfrieren.',purchase_data:{}},
     {id:'obsolete',label:'Naturjoghurt mild (1,5 % Fett)',quantity:500,unit:'g',
       source:'food-plan',status:'now',category:'Lebensmittel',needed_by:'2026-11-18',
       notes:'Stale automated forecast, not a purchase',purchase_data:{}},
@@ -132,7 +133,7 @@ async function check(browser,label,width,height){
         plannedShoppingUses:fixture.meals.flatMap(m=>
           m.ingredients.map(i=>({name:i.name,date:m.meal_date,unit:i.unit}))),
         manualFood:[],cartKeys:[],inventoryLots:[],inventoryAliases:[],
-        overdueMeals:[]
+        overdueMeals:[],mealPlanVerified:true
       });
       window.__modShoppingV678.open();
     },{fragment,fixture});
@@ -164,7 +165,14 @@ async function check(browser,label,width,height){
       return {version:window.__modShoppingV678.version,
         gaps:d.food.gaps.map(g=>({name:g.label,missing:g.missing,buyFrom:g.buyFrom,unverified:g.stockUnverified}))};
     });
-    assert.equal(api.version,'V919','real merged shopping JS must be loaded');
+    assert.equal(api.version,'V957','real merged shopping JS must be loaded');
+    const reserve=root.locator('.shopping-section-v643.is-stockup');
+    await reserve.waitFor({state:'visible'});
+    assert.match(await reserve.innerText(),/ZUSÄTZLICHE VORRATSKÄUFE/);
+    assert.match(await reserve.innerText(),/Optional 1[.]010 g/);
+    const mandatory=root.locator('.shopping-section-v643.is-now');
+    assert.match(await mandatory.innerText(),/799 g/);
+    assert.doesNotMatch(await mandatory.innerText(),/1[.]280 g|Optional 1[.]010 g/);
     const actual=api.gaps.find(g=>g.name==='Buchweizen');
     assert(actual?.unverified===true,'unweighed stock warning must survive browser rendering');
     // V919: Real shopping page, mock DB writes: deliberate optional snacks only.
