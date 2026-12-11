@@ -22,7 +22,8 @@
       if(p.status==='booked')booked+=a.amount_cents;else pending+=a.amount_cents;
     }));
     const remaining=Math.max(0,net(item)-booked-pending);
-    return {booked,pending,unseen:m.unallocated===0?remaining:0,unknown:m.unallocated>0?remaining:0};
+    const resolved=m.unallocated===0&&(row.finance_items||[]).reduce((sum,i)=>sum+net(i),0)===m.total;
+    return {booked,pending,unseen:resolved?remaining:0,unknown:resolved?0:remaining};
   }
   function visiblePieces(row,status){
     const items=new Map((row.finance_items||[]).map(i=>[i.id,i]));
