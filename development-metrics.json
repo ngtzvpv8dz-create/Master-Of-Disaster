@@ -1,27 +1,27 @@
 {
   "schema": "master-of-disaster-development-metrics",
   "schemaVersion": 1,
-  "version": "V957",
-  "generatedAt": "09.12.2026 · 17:50",
-  "sourceCommit": "91e79e441b439d3a943f35522fec4071dc812fd4",
+  "version": "V958",
+  "generatedAt": "11.12.2026 · 11:58",
+  "sourceCommit": "847a8a25040f31865b0b9aadf268154d061e586d",
   "automated": true,
   "versionSource": "highest-current-root-module-version",
   "excludes": [
     "development-metrics.json"
   ],
   "repository": {
-    "reachableCommits": 3992,
-    "pullRequests": 382,
-    "mergedPullRequests": 362,
-    "currentFiles": 528,
-    "rootFiles": 235,
-    "workflowFiles": 19,
-    "javascriptFiles": 251,
+    "reachableCommits": 4011,
+    "pullRequests": 383,
+    "mergedPullRequests": 363,
+    "currentFiles": 534,
+    "rootFiles": 236,
+    "workflowFiles": 20,
+    "javascriptFiles": 253,
     "cssFiles": 54,
-    "currentTextLines": 150332,
-    "currentBytes": 19876753,
-    "currentTextBytes": 7701104,
+    "currentTextLines": 150563,
+    "currentBytes": 19909752,
+    "currentTextBytes": 7715653,
     "imageBytes": 11713595,
-    "otherBinaryBytes": 462054
+    "otherBinaryBytes": 480504
   }
 }
