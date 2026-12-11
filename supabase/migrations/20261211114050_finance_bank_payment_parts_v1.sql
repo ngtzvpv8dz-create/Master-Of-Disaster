@@ -18,6 +18,14 @@ BEGIN
     RAISE EXCEPTION 'Teilzahlungen müssen eine Liste sein';
   END IF;
   IF NEW.bank_payment_parts = '[]'::jsonb THEN
+    IF nullif(btrim(NEW.bank_reference),'') IS NOT NULL THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('finance-bank-parts:'||NEW.user_id::text,0));
+      IF EXISTS (
+        SELECT 1 FROM public.finance_transactions t
+        CROSS JOIN LATERAL jsonb_array_elements(t.bank_payment_parts) other
+        WHERE t.user_id=NEW.user_id AND t.id<>NEW.id AND btrim(other->>'bank_reference')=btrim(NEW.bank_reference)
+      ) THEN RAISE EXCEPTION 'Bankreferenz bereits als Teilzahlung erfasst'; END IF;
+    END IF;
     IF TG_OP='UPDATE' THEN
       IF OLD.bank_payment_parts <> '[]'::jsonb
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(OLD.bank_payment_parts) x WHERE x->>'status'='booked') THEN
@@ -102,7 +110,7 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS finance_validate_bank_parts_v1 ON public.finance_transactions;
-CREATE TRIGGER finance_validate_bank_parts_v1 BEFORE INSERT OR UPDATE OF bank_payment_parts,total_amount,transaction_type,currency,payment_method,booking_status,bank_booking_date,user_id
+CREATE TRIGGER finance_validate_bank_parts_v1 BEFORE INSERT OR UPDATE OF bank_payment_parts,total_amount,transaction_type,currency,payment_method,booking_status,bank_booking_date,bank_reference,user_id
   ON public.finance_transactions FOR EACH ROW EXECUTE FUNCTION public.finance_validate_bank_parts_v1();
 
 -- Guard edits to allocated item amounts or identities. Ordinary description and
