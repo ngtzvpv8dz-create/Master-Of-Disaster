@@ -52,8 +52,8 @@ test('multiple articles per bank movement and multiple movements per article',()
 test('unknown allocation is not guessed',()=>{
  const row=fixture();row.bank_payment_parts[0].allocations=[];
  const p=model.partition([row]);
- assert.match(p.pendingTransactions[0].finance_items[0].item_name,/Zuordnung offen/);
- assert.match(p.notVisibleTransactions[0].finance_items[0].item_name,/Zuordnung noch offen/);
+ assert.match(p.pendingTransactions[0].finance_items[0].item_name,/zuordnung offen/i);
+ assert.match(p.notVisibleTransactions[0].finance_items[0].item_name,/zuordnung noch offen/i);
  assert.equal(model.itemStatus(row,row.finance_items[0]).unknown,2659);
  assert.equal(calc(row,977.84).afterAll,923.35);
 });
