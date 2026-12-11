@@ -30,6 +30,9 @@ BEGIN
  fullp:=jsonb_set(jsonb_set(fullp,'{1,status}','"booked"'),'{1,bank_booking_date}','"2026-12-13"');
  UPDATE public.finance_transactions SET bank_payment_parts=fullp WHERE id=o;
  IF public.finance_current_balance()<>945.51 OR (SELECT booking_status FROM public.finance_transactions WHERE id=o)<>'booked' OR (SELECT bank_booking_date FROM public.finance_transactions WHERE id=o)<>date '2026-12-13' THEN RAISE EXCEPTION 'FAIL fully settled'; END IF;
+ -- Stale pending snapshot must never overwrite booked evidence.
+ blocked:=false; BEGIN UPDATE public.finance_transactions SET bank_payment_parts=p WHERE id=o; EXCEPTION WHEN raise_exception THEN blocked:=true; END;
+ IF NOT blocked THEN RAISE EXCEPTION 'FAIL booked part lost through stale update'; END IF;
  -- A duplicate screenshot or excess amount must be rejected.
  blocked:=false; BEGIN UPDATE public.finance_transactions SET bank_payment_parts=fullp||p WHERE id=o; EXCEPTION WHEN raise_exception THEN blocked:=true; END;
  IF NOT blocked THEN RAISE EXCEPTION 'FAIL duplicate accepted'; END IF;
