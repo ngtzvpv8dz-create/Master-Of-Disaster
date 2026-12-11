@@ -5,7 +5,9 @@
   'use strict';
   if(window.__modFinanceDataV555)return;
 
-  const VERSION='V900';
+  const VERSION='V958';
+  const paymentParts=window.__modFinancePaymentPartsV958;
+  if(!paymentParts)throw new Error('Teilzahlungs-Modell fehlt.');
   const ROOT_ID='modFinanceV552';
   const REQUEST_TIMEOUT_MS=9000;
   let loadPromise=null;
@@ -144,9 +146,14 @@
 
   function bookingTagHtml(row){
     const tags=[];
-    if(row?.booking_status==='pending')tags.push('<small class="finance-booking-tag-v679 is-pending">VORGEMERKT</small>');
+    const pm=paymentParts.summarize(row);
+    if(pm.structured){
+      if(pm.booked>0)tags.push('<small class="finance-booking-tag-v679">GEBUCHT '+esc(fmtMoney(pm.booked/100,row.currency))+'</small>');
+      if(pm.pending>0)tags.push('<small class="finance-booking-tag-v679 is-pending">VORGEMERKT '+esc(fmtMoney(pm.pending/100,row.currency))+'</small>');
+      if(pm.unseen>0)tags.push('<small class="finance-booking-tag-v679 is-not-visible">NOCH NICHT SICHTBAR '+esc(fmtMoney(pm.unseen/100,row.currency))+'</small>');
+    }else if(row?.booking_status==='pending')tags.push('<small class="finance-booking-tag-v679 is-pending">VORGEMERKT</small>');
     if(row?.category==='Testgutschrift'&&/schwarz payment/i.test(String(row?.merchant||''))&&Math.abs(num(row?.total_amount)-0.01)<0.0001)tags.push('<small class="finance-booking-tag-v679 is-work">TESTBUCHUNG · LIDL APP</small>');
-    if(row?.booking_status==='not_visible')tags.push('<small class="finance-booking-tag-v679 is-not-visible">NOCH NICHT BANKSEITIG SICHTBAR</small>');
+    if(!pm.structured&&row?.booking_status==='not_visible')tags.push('<small class="finance-booking-tag-v679 is-not-visible">NOCH NICHT BANKSEITIG SICHTBAR</small>');
     if(row?.work_related)tags.push('<small class="finance-booking-tag-v679 is-work">ARBEIT</small>');
     if(row?.reimbursement_expected)tags.push('<small class="finance-booking-tag-v679 is-reimbursement">ERSTATTUNG OFFEN</small>');
     return tags.length?'<div class="finance-booking-tags-v679">'+tags.join('')+'</div>':'';
@@ -155,6 +162,7 @@
   function bankMeta(row){
     const transactionDate=row?.transaction_date?fmtDate(row.transaction_date):'';
     if(row?.category==='Anfangsbestand')return transactionDate?'Startsaldo '+transactionDate:'Startsaldo';
+    if(paymentParts.parts(row).length)return [transactionDate?'Vorgang '+transactionDate:'',String(row.bank_reference||'').startsWith('Amazon Bestellung ')?row.bank_reference:'','Bank: '+paymentParts.parts(row).length+' Teilzahlung(en)'].filter(Boolean).join(' · ');
     if(row?.booking_status==='pending')return [transactionDate?'Vorgang '+transactionDate:'','Bank: vorgemerkt'].filter(Boolean).join(' · ');
     if(row?.booking_status==='not_visible')return [transactionDate?'Vorgang '+transactionDate:'','Bank: noch nicht sichtbar'].filter(Boolean).join(' · ');
     const bankDate=row?.bank_booking_date?fmtDate(row.bank_booking_date):'';
@@ -371,11 +379,33 @@
     return [formatted,unit].filter(Boolean).join(' ');
   }
 
+  function itemPaymentText(row,item){
+    const p=paymentParts.itemStatus(row,item);
+    if(!p)return '';
+    return [[p.booked,'Gebucht'],[p.pending,'Vorgemerkt'],[p.unseen,'Noch nicht sichtbar'],[p.unknown,'Zuordnung offen']]
+      .filter(x=>x[0]>0).map(x=>x[1]+' '+fmtMoney(x[0]/100,row.currency)).join(' · ');
+  }
+  function paymentDetailHtml(row){
+    const parts=paymentParts.parts(row);
+    if(!parts.length)return '';
+    const items=new Map((row.finance_items||[]).map(i=>[i.id,i.item_name]));
+    const lines=parts.map(p=>{
+      const assigned=(p.allocations||[]).reduce((s,a)=>s+a.amount_cents,0);
+      const names=(p.allocations||[]).map(a=>(items.get(a.item_id)||'Artikelzuordnung prüfen')+' '+fmtMoney(a.amount_cents/100,row.currency));
+      if(assigned<p.amount_cents)names.push('Zuordnung offen '+fmtMoney((p.amount_cents-assigned)/100,row.currency));
+      const info=[p.status==='booked'?'Gebucht '+fmtDate(p.bank_booking_date):'Vorgemerkt',p.bank_reference].filter(Boolean).join(' · ');
+      return '<div class="finance-detail-row-v554"><div class="finance-detail-main-v554"><strong>'+esc(info)+'</strong><span>'+esc(names.join(' · '))+'</span></div><b>'+fmtMoney(p.amount_cents/100,row.currency)+'</b></div>';
+    }).join('');
+    const m=paymentParts.summarize(row);
+    return '<div class="finance-detail-footer-v554">Bankbewegungen · '+parts.length+'</div>'+lines+
+      '<div class="finance-detail-footer-v554">'+esc('Gebucht '+fmtMoney(m.booked/100,row.currency)+' · Vorgemerkt '+fmtMoney(m.pending/100,row.currency)+' · Noch nicht sichtbar '+fmtMoney(m.unseen/100,row.currency))+'</div>';
+  }
+
   function transactionDetailHtml(row){
     const items=Array.isArray(row.finance_items)?row.finance_items:[];
-    if(!items.length||!expandedTransactions.has(row.id))return '';
+    if((!items.length&&!paymentParts.parts(row).length)||!expandedTransactions.has(row.id))return '';
     const detailRows=items.map(item=>{
-      const meta=[item.category,item.subcategory,fmtQuantity(item.quantity,item.unit)].filter(Boolean).join(' · ');
+      const meta=[item.category,item.subcategory,fmtQuantity(item.quantity,item.unit),itemPaymentText(row,item)].filter(Boolean).join(' · ');
       const discount=num(item.discount_amount),deposit=num(item.deposit_amount),depositReturn=num(item.deposit_return_amount);
       const extras=[
         deposit>0?'<small class="is-deposit">Pfand +'+fmtMoney(deposit,row.currency)+'</small>':'',
@@ -390,7 +420,7 @@
       num(row.deposit_return_total)>0?'Pfandrückgabe '+fmtMoney(row.deposit_return_total,row.currency):'',
       num(row.discount_total)>0?'Rabatt '+fmtMoney(row.discount_total,row.currency):''
     ].filter(Boolean).join(' · ');
-    return '<div class="finance-transaction-detail-v554" id="finance-tx-'+esc(row.id)+'">'+detailRows+'<div class="finance-detail-footer-v554">'+esc(footerBits)+'</div></div>';
+    return '<div class="finance-transaction-detail-v554" id="finance-tx-'+esc(row.id)+'">'+detailRows+'<div class="finance-detail-footer-v554">'+esc(footerBits)+'</div>'+paymentDetailHtml(row)+'</div>';
   }
 
   function recentHtml(){
@@ -402,7 +432,7 @@
       const amountClass=type==='income'?'is-positive':type==='expense'?'is-negative':'is-neutral';
       const meta=[bankMeta(row),fmtTime(row.transaction_time),row.payment_method].filter(Boolean).join(' · ');
       const items=Array.isArray(row.finance_items)?row.finance_items:[];
-      const expandable=items.length>0,expanded=expandedTransactions.has(row.id);
+      const expandable=items.length>0||paymentParts.parts(row).length>0,expanded=expandedTransactions.has(row.id);
       const tags=bookingTagHtml(row);
       const rowContent='<div class="finance-recent-main-v554"><strong>'+esc(row.merchant||'Unbekannt')+'</strong><span>'+esc(meta)+'</span>'+tags+'</div><div class="finance-recent-amount-v554"><b class="'+amountClass+'">'+sign+fmtMoney(row.total_amount,row.currency)+'</b>'+(expandable?'<i class="finance-chevron-v554" aria-hidden="true">'+(expanded?'⌃':'⌄')+'</i>':'')+'</div>';
       if(!expandable)return '<div class="finance-recent-entry-v554"><div class="finance-recent-row-v553 is-static">'+rowContent+'</div></div>';
@@ -515,7 +545,7 @@
     throw lastError||new Error('Finanzdaten konnten nicht geladen werden.');
   }
 
-  const TRANSACTION_SELECT='id,transaction_date,bank_booking_date,transaction_time,created_at,merchant,location,total_amount,currency,payment_method,transaction_type,category,receipt_source,discount_total,deposit_total,deposit_return_total,notes,booking_status,bank_reference,work_related,reimbursement_expected,finance_items(id,item_name,quantity,unit,unit_price,total_price,category,subcategory,discount_amount,deposit_amount,deposit_return_amount,sort_order)';
+  const TRANSACTION_SELECT='id,transaction_date,bank_booking_date,transaction_time,created_at,merchant,location,total_amount,currency,payment_method,transaction_type,category,receipt_source,discount_total,deposit_total,deposit_return_total,notes,booking_status,bank_reference,bank_payment_parts,work_related,reimbursement_expected,finance_items(id,item_name,quantity,unit,unit_price,total_price,category,subcategory,discount_amount,deposit_amount,deposit_return_amount,sort_order)';
 
   async function fetchPeriodTransactions(supabase,spec){
     const pageSize=500;
@@ -527,6 +557,7 @@
         .order('transaction_date',{ascending:false})
         .order('transaction_time',{ascending:false})
         .order('created_at',{ascending:false})
+        .order('id',{ascending:false})
         .range(from,from+pageSize-1);
       if(spec.start)query=query.gte('transaction_date',spec.start);
       if(spec.end)query=query.lt('transaction_date',spec.end);
@@ -583,6 +614,22 @@
     return rows;
   }
 
+  async function fetchOpenTransactions(supabase){
+    const rows=[],pageSize=500;
+    for(let from=0;;from+=pageSize){
+      const query=supabase.from('finance_transactions').select(TRANSACTION_SELECT)
+        .in('booking_status',['pending','not_visible'])
+        .order('transaction_date',{ascending:false}).order('created_at',{ascending:false})
+        .order('id',{ascending:false}).range(from,from+pageSize-1);
+      const result=await withTimeout(query,'Vorgemerkte Buchungen',12000);
+      if(result?.error)throw result.error;
+      const page=result?.data||[];
+      rows.push(...page);
+      if(page.length<pageSize)break;
+    }
+    return paymentParts.partition(rows);
+  }
+
   async function remoteData(){
     const supabase=client();
     if(!supabase)throw new Error('Supabase-Client ist nicht verfügbar.');
@@ -597,29 +644,23 @@
     const planningPromise=fetchPlannedExpenses(supabase).then(data=>({data,error:null})).catch(error=>({data:[],error:String(error?.message||error)}));
     const recurringPromise=fetchRecurringTransactions(supabase).then(data=>({data,error:null})).catch(error=>({data:[],error:String(error?.message||error)}));
     const balanceQuery=supabase.rpc('finance_current_balance');
-    const openQuery=supabase.from('finance_transactions')
-      .select('id,transaction_date,bank_booking_date,transaction_time,created_at,merchant,location,total_amount,currency,payment_method,transaction_type,category,receipt_source,notes,booking_status,bank_reference,work_related,reimbursement_expected,finance_items(id,item_name,total_price,sort_order)')
-      .in('booking_status',['pending','not_visible'])
-      .order('transaction_date',{ascending:false})
-      .order('created_at',{ascending:false});
+    const openPromise=fetchOpenTransactions(supabase);
 
     const [periodTransactions,balanceResult,openResult,planningResult,recurringResult]=await Promise.all([
       periodPromise,
       withTimeout(balanceQuery,'Kontostand'),
-      withTimeout(openQuery,'Vorgemerkte Buchungen'),
+      openPromise,
       planningPromise,
       recurringPromise
     ]);
     if(balanceResult?.error)throw balanceResult.error;
-    if(openResult?.error)throw openResult.error;
 
     return {
       userId:user.id,
       currentBalance:num(balanceResult?.data),
       periodMode:mode,
       periodTransactions,
-      pendingTransactions:(openResult?.data||[]).filter(row=>row.booking_status==='pending'),
-      notVisibleTransactions:(openResult?.data||[]).filter(row=>row.booking_status==='not_visible'),
+      ...openResult,
       plannedExpenses:planningResult.data,
       plannedError:planningResult.error,
       recurringTransactions:recurringResult.data,

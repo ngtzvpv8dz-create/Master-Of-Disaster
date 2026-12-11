@@ -131,8 +131,8 @@
       if(!items.length)return '<div class="finance-plan-empty-v826">Keine offenen Bankbewegungen.</div>';
       return items.slice().sort((a,b)=>String(a.transaction_date).localeCompare(String(b.transaction_date))).map(item=>{
         const pieces=(item.finance_items||[]).slice().sort((a,b)=>h.num(a.sort_order)-h.num(b.sort_order));
-        return row(item.merchant||'Unbekannter Umsatz',h.bookingImpact(item),fmtDate(item.transaction_date))+
-          (pieces.length>1?'<div class="finance-ledger-items-v900">'+pieces.map(p=>
+        return row(item.merchant||'Unbekannter Umsatz',h.bookingImpact(item),[fmtDate(item.transaction_date),String(item.bank_reference||'').startsWith('Amazon Bestellung ')?item.bank_reference:''].filter(Boolean).join(' · '))+
+          ((pieces.length>1||item.partial_projection)&&pieces.length?'<div class="finance-ledger-items-v900">'+pieces.map(p=>
             row(p.item_name,-h.num(p.total_price),'Einzelposition',true)).join('')+'</div>':'');
       }).join('');
     };

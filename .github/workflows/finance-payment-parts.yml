@@ -1,0 +1,35 @@
+name: Finance partial payments
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  payments:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: local_ci_only
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: JavaScript syntax and financial regression
+        run: |
+          node --check finance-payment-parts-v958.js
+          node --check finance-data-v553.js
+          node --check finance-forecast-v900.js
+          node --test tests/finance-payment-parts-v958.test.cjs
+      - name: PostgreSQL migration and owner-isolated rollback regression
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          cat tests/finance-payment-parts-schema-v958.sql supabase/migrations/20261211114050_finance_bank_payment_parts_v1.sql tests/finance-payment-parts-v958.sql | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1
