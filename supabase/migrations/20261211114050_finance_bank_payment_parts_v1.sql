@@ -99,6 +99,20 @@ BEGIN
     ) THEN RAISE EXCEPTION 'Artikel gehört nicht zum Kauf oder wurde überbezahlt'; END IF;
   END LOOP;
   IF TG_OP='UPDATE' THEN
+    -- A stale pending screenshot must never downgrade or erase already booked
+    -- bank evidence. Explicit monetary corrections need a separate workflow.
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(OLD.bank_payment_parts) old_part
+      WHERE old_part->>'status'='booked'
+      AND NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(NEW.bank_payment_parts) new_part
+        WHERE new_part->>'id'=old_part->>'id'
+          AND new_part->>'status'='booked'
+          AND new_part->>'amount_cents'=old_part->>'amount_cents'
+          AND new_part->>'bank_reference'=old_part->>'bank_reference'
+          AND new_part->>'bank_booking_date'=old_part->>'bank_booking_date'
+      )
+    ) THEN RAISE EXCEPTION 'Bereits gebuchte Teilzahlung nicht ungeprüft verändern'; END IF;
     IF OLD.bank_payment_parts='[]'::jsonb AND OLD.booking_status='booked' AND booked<>NEW.total_amount*100 THEN
       RAISE EXCEPTION 'Historisch abgeschlossener Kauf: nur vollständig belegte Teilzahlungen übernehmen';
     END IF;
