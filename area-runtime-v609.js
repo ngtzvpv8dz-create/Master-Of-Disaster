@@ -53,9 +53,9 @@
       './supabase-config.js?v=609',
       './supabase-client-lite-v593.js?v=593',
       './food-stock-resolver-v746.js?v=20261209-v957-optional-stockup',
-      './food-freshness-v913.js?v=20261209-v957-optional-stockup',
-      './food-v544.js?v=20261209-v957-optional-stockup',
-      './food-nutrition-v711.js?v=20261209-v957-optional-stockup',
+      './food-freshness-v913.js?v=20261211-v958-finance-payments',
+      './food-v544.js?v=20261211-v958-finance-payments',
+      './food-nutrition-v711.js?v=20261211-v958-finance-payments',
       './food-extra-snacks-v828.js?v=20261209-v957-optional-stockup','./food-planned-extras-v880.js?v=890-safe-anchor'
     ],
     shopping:[
@@ -63,10 +63,10 @@
       './supabase-config.js?v=609',
       './supabase-client-lite-v593.js?v=593',
       './food-stock-resolver-v746.js?v=20261209-v957-optional-stockup',
-      './food-freshness-v913.js?v=20261209-v957-optional-stockup',
-      './food-v544.js?v=20261209-v957-optional-stockup',
-      './food-nutrition-v711.js?v=20261209-v957-optional-stockup',
-      './shopping-v678.js?v=20261209-v957-optional-stockup'
+      './food-freshness-v913.js?v=20261211-v958-finance-payments',
+      './food-v544.js?v=20261211-v958-finance-payments',
+      './food-nutrition-v711.js?v=20261211-v958-finance-payments',
+      './shopping-v678.js?v=20261211-v958-finance-payments'
     ],
     kistology:[
       SUPABASE,
@@ -155,12 +155,12 @@
       './todo-stability-v603.js?v=609-current'
     ],
     sport:['./sport-v626.js?v=847-history-edit-verified','./sport-circuit-v682.js?v=683-active-priority'],
-    food:['./food-freshness-v913.js?v=20261209-v957-optional-stockup',
-      './food-v544.js?v=20261209-v957-optional-stockup',
-      './food-nutrition-v711.js?v=20261209-v957-optional-stockup','./food-extra-snacks-v828.js?v=20261209-v957-optional-stockup','./food-planned-extras-v880.js?v=890-safe-anchor'],
-    shopping:['./food-freshness-v913.js?v=20261209-v957-optional-stockup',
-      './food-v544.js?v=20261209-v957-optional-stockup',
-      './food-nutrition-v711.js?v=20261209-v957-optional-stockup','./shopping-v678.js?v=20261209-v957-optional-stockup'],
+    food:['./food-freshness-v913.js?v=20261211-v958-finance-payments',
+      './food-v544.js?v=20261211-v958-finance-payments',
+      './food-nutrition-v711.js?v=20261211-v958-finance-payments','./food-extra-snacks-v828.js?v=20261209-v957-optional-stockup','./food-planned-extras-v880.js?v=890-safe-anchor'],
+    shopping:['./food-freshness-v913.js?v=20261211-v958-finance-payments',
+      './food-v544.js?v=20261211-v958-finance-payments',
+      './food-nutrition-v711.js?v=20261211-v958-finance-payments','./shopping-v678.js?v=20261211-v958-finance-payments'],
     kistology:['./kistology-v603.js?v=609-current'],
     finance:['./finance-v552.js?v=552-finance','./finance-payment-parts-v958.js?v=958','./finance-forecast-v900.js?v=958-payment-parts','./finance-data-v553.js?v=958-payment-parts'],
     denkfabrik:['./denkfabrik-v752.js?v=760-clear-roles'],
