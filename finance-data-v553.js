@@ -162,7 +162,7 @@
   function bankMeta(row){
     const transactionDate=row?.transaction_date?fmtDate(row.transaction_date):'';
     if(row?.category==='Anfangsbestand')return transactionDate?'Startsaldo '+transactionDate:'Startsaldo';
-    if(paymentParts.parts(row).length)return [transactionDate?'Vorgang '+transactionDate:'','Bank: '+paymentParts.parts(row).length+' Teilzahlung(en)'].filter(Boolean).join(' · ');
+    if(paymentParts.parts(row).length)return [transactionDate?'Vorgang '+transactionDate:'',String(row.bank_reference||'').startsWith('Amazon Bestellung ')?row.bank_reference:'','Bank: '+paymentParts.parts(row).length+' Teilzahlung(en)'].filter(Boolean).join(' · ');
     if(row?.booking_status==='pending')return [transactionDate?'Vorgang '+transactionDate:'','Bank: vorgemerkt'].filter(Boolean).join(' · ');
     if(row?.booking_status==='not_visible')return [transactionDate?'Vorgang '+transactionDate:'','Bank: noch nicht sichtbar'].filter(Boolean).join(' · ');
     const bankDate=row?.bank_booking_date?fmtDate(row.bank_booking_date):'';
