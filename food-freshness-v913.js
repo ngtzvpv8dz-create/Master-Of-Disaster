@@ -93,7 +93,9 @@
     const issues=[],kind=classify(gap),buy=iso(gap?.buyFrom);
     if(gap?.perishableUnverified)issues.push(makeIssue('unknown',gap.label,'Geöffneter Bestand oder Chargenmenge noch ungeklärt. Vor zusätzlichem Kauf Zustand und Menge abgleichen.',true));
     if(!kind||!buy)return issues;
-    const uses=Array.isArray(gap.uses)?gap.uses:[];
+    // Only the uncovered demand needs a new purchase. Covered existing stock
+    // is reviewed separately; it must not block an unrelated new purchase.
+    const uses=Array.isArray(gap.missingUses)&&gap.missingUses.length?gap.missingUses:(Array.isArray(gap.uses)?gap.uses:[]);
     for(const use of uses){
       const date=iso(use?.date);
       if(!date)continue;
