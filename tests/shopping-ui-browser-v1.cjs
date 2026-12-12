@@ -143,7 +143,8 @@ async function check(browser,label,width,height){
       window.__modFoodV544.openShoppingReviewDiscard=(id,version)=>{
         window.__stockReviewCalls.push({id,version,action:'open-discard'});
         const modal=document.createElement('div');modal.id='test-stock-discard-modal';
-        modal.innerHTML='<button type="button">Abbrechen</button>';
+        modal.style.cssText='position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:rgba(0,0,0,.4)';
+        modal.innerHTML='<button type="button" style="min-width:100px;min-height:44px">Abbrechen</button>';
         modal.querySelector('button').onclick=()=>modal.remove();
         document.body.appendChild(modal);return modal;
       };
@@ -168,6 +169,8 @@ async function check(browser,label,width,height){
     await review.locator('[data-stock-review-action="discard"]').click();
     await page.locator('#test-stock-discard-modal').waitFor({state:'visible'});
     await page.locator('#test-stock-discard-modal button').click();
+    await page.locator('#test-stock-discard-modal').waitFor({state:'detached'});
+    assert.equal((await page.evaluate(()=>window.__stockReviewCalls)).length,1,'cancel must not trigger a second review action');
     await review.locator('[data-stock-review-action="good"]').click();
     try{
       await page.waitForFunction(()=>window.__stockReviewCalls.length===2,{},{timeout:5000});
