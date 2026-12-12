@@ -605,13 +605,13 @@
     if(!selected)return {available:0,converted:false,unitMismatch:false,family:false,rows:[]};
     return inventoryFamilyRowsInfo(selected.name,targetUnit,rows,selected.match.mode);
   };
-  const ingredientStockInfo=(item,inventoryRows,inventoryById,inventoryByName)=>{
+  const ingredientStockInfo=(item,inventoryRows,inventoryById,inventoryByName,inventoryAliases=state?.aliases||[])=>{
     const shared=window.__modFoodStockResolverV746;
     if(shared?.resolve){
       return shared.resolve({
         item,
         inventoryRows,
-        inventoryAliases:state?.aliases||[]
+        inventoryAliases
       });
     }
     const unit=String(item?.unit||'').trim();
@@ -3597,6 +3597,27 @@
       +filterBar+contentBody;
   }
 
+  // V959 / #542: existing physical stock and a planning deadline are different
+  // facts. Use a chronological *conditional* reservation for older produce;
+  // never create stock, certify safety or change an actual lot here.
+  const shoppingDateValue=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value||'').slice(0,10))?String(value).slice(0,10):null;
+  const shoppingProduceLots=(data,stock)=>(data.lots||[]).filter(lot=>String(lot.inventory_id)===String(stock.id)
+    &&!/tk|tiefkühl|gefrier|freezer|frozen/i.test(String(lot.storage_location||'')));
+  function shoppingWholeFruitLotCount(lot){
+    const gross=Number(lot.batch_data?.gross_piece_weight_g);
+    const count=Number(lot.unopened_packages);
+    // A weighed whole fruit is evidence, an arbitrary gram-based lot is not.
+    return lot.package_unit==='g'&&Number.isFinite(gross)&&gross>0&&Math.abs(Number(lot.package_quantity)-gross)<1e-8
+      &&Number.isInteger(count)&&count>0?count:0;
+  }
+  function shoppingProduceStockAmount(data,stock,unit,kind){
+    const direct=inventoryQuantityInUnit(stock,unit);
+    if(!direct.unitMismatch||kind!=='fruit'||unit!=='Stück'||stock.unit!=='g')return direct;
+    const measured=shoppingProduceLots(data,stock).filter(lot=>shoppingWholeFruitLotCount(lot)>0);
+    const grams=measured.reduce((n,lot)=>n+shoppingWholeFruitLotCount(lot)*Number(lot.package_quantity),0);
+    const count=measured.reduce((n,lot)=>n+shoppingWholeFruitLotCount(lot),0);
+    return count>0&&grams<=Number(stock.quantity)+1e-8?{available:count,converted:true,unitMismatch:false}:direct;
+  }
   function datedProduceShoppingLedger(data,stockInfo,need,reservedLots=null){
     const policy=window.ModFoodFreshnessV913;
     if(!policy||!Array.isArray(data.lots))return null;
@@ -3606,56 +3627,69 @@
     const ledger=[];
     for(const stock of rows){
       if(!stock||stock.is_active===false||stock.pending_weighing)continue;
-      // Never use frozen vegetables to silently satisfy a specifically fresh ingredient.
       if(/\b(tk|tiefkühl|tiefgekühlt|gefroren|frozen)\b/i.test(String(stock.name||'')))continue;
-      const limit=inventoryQuantityInUnit(stock,need.unit);
+      const limit=shoppingProduceStockAmount(data,stock,need.unit,kind);
       if(limit.unitMismatch||!(limit.available>0))continue;
       const entries=[];
-      for(const lot of data.lots.filter(x=>String(x.inventory_id)===String(stock.id))){
-        if(/tk|tiefkühl|gefrier|freezer|frozen/i.test(String(lot.storage_location||'')))continue;
-        const bought=String(lot.purchased_on||'').slice(0,10);
-        if(!/^\d{4}-\d{2}-\d{2}$/.test(bought))continue;
+      let recorded=0;
+      for(const lot of shoppingProduceLots(data,stock)){
+        const bought=shoppingDateValue(lot.purchased_on);
         const product=(data.products||[]).find(p=>p.id===lot.product_id);
-        const declared=Number(product?.product_data?.fresh_use_within_days);
         const end=policy.deadline(bought,kind,{mhd:lot.best_before_date,openedOn:lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at,item:stock,product});
-        const maximum=kind==='vegetable'?7:3;
-        const plannedUntil=Number.isInteger(declared)&&declared>0&&declared<maximum?[end,plusDays(bought,declared)].sort()[0]:end;
-        if(!plannedUntil)continue;
-        // The planning deadline is not a disposal instruction: older physical stock remains
-        // visible, but cannot suppress a purchase for a meal outside the confirmed fresh-use window.
-        const until=plannedUntil;
-        if(until<todayIso())continue;
+        const dataType=String(lot.batch_data?.date_type||lot.batch_data?.expiry_type||'');
+        const opened=shoppingDateValue(lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at);
+        const explicitOpenDays=Number(product?.product_data?.after_open_use_within_days);
+        const explicitInclusive=Number(product?.product_data?.max_calendar_days_from_open_including_opening_day);
+        const hardEnd=[
+          shoppingDateValue(lot.batch_data?.use_by),
+          shoppingDateValue(lot.batch_data?.use_by_current_lot),
+          /use.by|verbrauchsdatum/i.test(dataType)?shoppingDateValue(lot.best_before_date):null,
+          opened&&Number.isInteger(explicitOpenDays)&&explicitOpenDays>0?plusDays(opened,explicitOpenDays):null,
+          opened&&Number.isInteger(explicitInclusive)&&explicitInclusive>0?plusDays(opened,explicitInclusive-1):null
+        ].filter(Boolean).sort()[0]||null;
         const q=(value,unit)=>inventoryQuantityInUnit({...stock,quantity:Number(value)||0,unit:unit||stock.unit},need.unit).available;
-        const available=q((Number(lot.unopened_packages)||0)*(Number(lot.package_quantity)||0),lot.package_unit)+q(lot.opened_remaining_quantity,lot.opened_remaining_unit);
+        const amount=kind==='fruit'&&stock.unit==='g'&&need.unit==='Stück'
+          ?shoppingWholeFruitLotCount(lot)
+          :q((Number(lot.unopened_packages)||0)*(Number(lot.package_quantity)||0),lot.package_unit)+q(lot.opened_remaining_quantity,lot.opened_remaining_unit);
+        recorded+=amount;
         const reserved=Number(reservedLots?.get(String(lot.id)))||0;
-        if(available>reserved)entries.push({id:String(lot.id),bought,end:until,available:available-reserved});
+        if(amount>reserved)entries.push({id:String(lot.id),bought,end:shoppingDateValue(end),hardEnd,available:amount-reserved});
       }
+      // A genuine booked quantity without a complete lot/date can only be
+      // reserved for checking, never passed off as a verified fresh lot.
+      // Do not refill an expired or previously reserved physical lot.
+      const unmatched=Math.max(0,limit.available-recorded);
+      const unknownId='unverified-stock:'+String(stock.id);
+      if(unmatched>(Number(reservedLots?.get(unknownId))||0))
+        entries.push({id:unknownId,bought:null,end:null,hardEnd:null,available:unmatched-(Number(reservedLots?.get(unknownId))||0)});
       let remaining=limit.available;
-      for(const entry of entries.sort((a,b)=>a.end.localeCompare(b.end))){
+      for(const entry of entries.sort((a,b)=>(a.end||'9999-12-31').localeCompare(b.end||'9999-12-31'))){
         entry.available=Math.min(remaining,entry.available);
         remaining-=entry.available;
         if(entry.available>0)ledger.push(entry);
       }
     }
-    return ledger.sort((a,b)=>a.end.localeCompare(b.end));
+    return ledger.sort((a,b)=>(a.end||'9999-12-31').localeCompare(b.end||'9999-12-31'));
   }
-
   function takeDatedProduce(ledger,uses){
-    let supplied=0,shortageDate=null;const missingUses=[];
+    let supplied=0,shortageDate=null;const missingUses=[],reviewUses=[];
     for(const use of [...uses].sort((a,b)=>a.date.localeCompare(b.date)||(['breakfast','lunch','snack','dinner'].indexOf(a.mealType)-['breakfast','lunch','snack','dinner'].indexOf(b.mealType)))){
       let missing=Number(use.quantity)||0;
       for(const lot of ledger){
         if(missing<=1e-8)break;
-        if(use.date<lot.bought||use.date>lot.end)continue;
+        if((lot.bought&&use.date<lot.bought)||(lot.hardEnd&&use.date>lot.hardEnd))continue;
         const take=Math.min(missing,lot.available);
+        if(take<=0)continue;
         lot.available-=take;missing-=take;supplied+=take;
+        if(!lot.bought||!lot.end||use.date>lot.end)
+          reviewUses.push({date:use.date,quantity:take,lotId:lot.id,plannedUntil:lot.end});
       }
       if(missing>1e-8){if(!shortageDate)shortageDate=use.date;missingUses.push({...use,quantity:missing});}
     }
-    return {supplied,shortageDate,missingUses};
+    return {supplied,shortageDate,missingUses,reviewUses};
   }
 
-  function deriveShopping(data){
+  function deriveShopping(data,stockReviews=[]){
     const needs=new Map(), presenceNeeds=new Map();
     const plannedCartKeys=new Set([...(data.cart||[]).map(row=>String(row.shopping_key||'')),...(data.pendingShoppingKeys||[]).map(String)]);
     const realInventory=(data.inventory||[]).filter(row=>row.is_active!==false);
@@ -3724,7 +3758,7 @@
         const resolvedFamily=ingredientStockInfo(
           {inventory_id:item.inventory_id||null,name:shoppingName,label:item.label,unit:shoppingUnit,explicit_stock_selection:item.explicit_stock_selection===true},
           data.inventory||[],inventoryByIdForShopping,
-          new Map((data.inventory||[]).map(row=>[normalizedIngredient(row.name,row.unit),row]))
+          new Map((data.inventory||[]).map(row=>[normalizedIngredient(row.name,row.unit),row])),data.aliases||[]
         );
         // All generic family demands share one stock ledger. Otherwise two
         // recipe variants can each incorrectly count the same 500 g twice.
@@ -3759,8 +3793,13 @@
     if(window.__modFoodStockResolverV746?.resolve){
       for(const need of presenceNeeds.values()){
         const info=window.__modFoodStockResolverV746.resolve({item:{...need.item,name:need.name,unit:''},inventoryRows:realInventory,inventoryAliases:data.aliases||[]});
-        if(info.available>0)continue;
+        const presence=window.__modFoodStockResolverV746.presenceStatus?.(info)||(info.available>0?'present':'missing');
+        if(presence==='present')continue;
         const matches=info.rows||[];
+        if(presence==='unknown'&&matches.some(row=>row.quantity===null)){
+          stockReviews.push({label:need.name,currentStock:'Vorratsmenge unbekannt',date:need.date,message:'Vorhandensein prüfen; erst bei bestätigtem Fehlbestand nachkaufen.'});
+          continue;
+        }
         if(matches.length&&matches.every(row=>row.shopping_excluded===true&&!row.pending_weighing))continue;
         const buyFrom=regularShoppingDate(need.date,need.mealType,data.extraShoppingDays);
         gaps.push({label:need.name,unit:'Packung',missing:1,required:1,available:0,currentAvailable:0,
@@ -3768,7 +3807,7 @@
           uses:[],presenceOnly:true,stockUnverified:matches.some(row=>row.pending_weighing===true)});
       }
     }
-    const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
+    const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),conditionalExisting:true,resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
     const projectedCoverage=new Map((projection?.coverage||[]).filter(row=>row.ingredientId).map(row=>[String(row.ingredientId),row]));
 
     const shortageDateFor=(need,available)=>{
@@ -3803,7 +3842,7 @@
 
       let stockInfo=ingredientStockInfo(
         {inventory_id:need.inventory_id||null,name:need.label,label:need.variantEvidence||need.label,unit:need.unit},
-        inventoryRows,inventoryById,inventoryByName
+        inventoryRows,inventoryById,inventoryByName,data.aliases||[]
       );
       // V1/V842: Verified product-family aliases for the grocery forecast only.
       // This never changes recipes, nutrition, lots, or physical inventory.
@@ -3849,6 +3888,18 @@
           stockInfo={available:0,unitMismatch:false,converted:false,rows:[],stock:null,family:false};
         }
       }
+      // Capture the physical aggregate BEFORE any projected reservation.
+      const physicalRows=stockInfo.stock?[stockInfo.stock]:(stockInfo.rows||[]);
+      if(needKind==='fruit'&&need.unit==='Stück'&&stockInfo.unitMismatch){
+        const measured=physicalRows.map(row=>shoppingProduceStockAmount(data,row,need.unit,needKind));
+        const count=measured.reduce((n,x)=>n+(x.available||0),0);
+        if(count>0)stockInfo={...stockInfo,available:count,converted:true,unitMismatch:false};
+      }
+      const physicalAvailable=Math.max(0,Number(stockInfo.available)||0);
+      const physicalText=physicalRows.filter(row=>Number(row.quantity)>0).map(row=>fmtQty(Number(row.quantity),row.unit)).join(' + ');
+      const physicalStockLabel=physicalAvailable>0?fmtQty(physicalAvailable,need.unit)
+        +(stockInfo.converted&&physicalText&&!physicalText.includes(fmtQty(physicalAvailable,need.unit))?' ('+physicalText+')':'')
+        :physicalText||fmtQty(0,need.unit);
       if(!need.explicitVariant&&stockInfo.family&&(stockInfo.rows||[]).some(row=>reservedStock.has(String(row.id)))){
         const adjusted=stockInfo.rows.map(row=>{
           const reserved=reservedStock.get(String(row.id));
@@ -3891,7 +3942,6 @@
       const datedLedger=covered?null:datedProduceShoppingLedger(data,stockInfo,need,need.explicitVariant?null:reservedLots);
       const originalLotAmounts=datedLedger?.map(lot=>({...lot}))||[];
       let suppliedByVariant=0;
-      const datedAvailable=covered?Math.max(0,Number(stockInfo.available)||0):datedLedger?datedLedger.reduce((s,l)=>s+l.available,0):null;
       // Physically frozen portions reserved for a specific planned ingredient are not
       // available for earlier meals. Reserve only verified, compatible real lots.
       const reservedForIngredient=new Map();
@@ -3942,8 +3992,9 @@
       });
 
       [...windows.values()].sort((a,b)=>a.buyFrom.localeCompare(b.buyFrom)).forEach(window=>{
+        const projectedBeforeWindow=datedLedger?datedLedger.reduce((sum,lot)=>sum+lot.available,0):null;
         const plannedCoverage=covered?window.uses.map(use=>projectedCoverage.get(String(use.ingredientId))):null;
-        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
+        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,reviewUses:plannedCoverage.filter(row=>Number(row.reviewQuantity)>0).map(row=>({date:row.date,quantity:row.reviewQuantity})),missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
         let reservedShortageDate=null;
         const missingUses=dated?.missingUses||[];
         let available=dated?dated.supplied:0;
@@ -3957,6 +4008,12 @@
         }
         suppliedByVariant+=available;
         const missing=Math.max(0,window.required-available);
+        if(dated?.reviewUses?.length){
+          const reviewQuantity=dated.reviewUses.reduce((n,x)=>n+x.quantity,0);
+          const dates=[...new Set(dated.reviewUses.map(x=>x.date))].sort();
+          stockReviews.push({label:need.label,currentStock:physicalStockLabel,quantity:reviewQuantity,unit:need.unit,date:dates[0],dates,
+            message:'Frischefenster/MHD überschritten oder Chargendatum unbekannt. '+fmtQty(reviewQuantity,need.unit)+' aus vorhandenem Bestand unter Vorbehalt eingeplant. Zustand vor Verwendung prüfen; erst bei Nichteignung Bestand korrigieren und nachkaufen.'});
+        }
         if(missing<=1e-8)return;
         // Piece-counted produce is purchased as whole fruit, even when a
         // gram-based recipe needs only a fraction of the standard piece.
@@ -3976,7 +4033,9 @@
           inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),
           purchaseInventoryIds:[...matchingStocks],
           available,
-          currentAvailable:datedAvailable??Math.max(0,stockInfo.available||0),
+          currentAvailable:physicalAvailable,
+          currentStockLabel:physicalStockLabel,
+          projectedBeforeWindow,
           missing:purchaseMissing,
           label:stockInfo.family?need.label:(stock?.name||need.label),
           unitMismatch:stockInfo.unitMismatch,
@@ -6393,7 +6452,8 @@
     if(refresh)loadPromise=null;
     const data=await load();
     state=data;
-    const gaps=deriveShopping({...data,pendingShoppingKeys});
+    const stockReviews=[];
+    const gaps=deriveShopping({...data,pendingShoppingKeys},stockReviews);
     const manualFood=(data.shopping||[]).filter(item=>!item.checked);
     const cartKeys=(data.cart||[]).map(item=>String(item.shopping_key||'')).filter(Boolean);
     const overdueMeals=(data.meals||[])
@@ -6442,6 +6502,7 @@
     return {
       plannedShoppingUses,
       plannedIngredientUses,
+      stockReviews,
       extraShoppingDays:(data.extraShoppingDays||[]).map(row=>({...row})),
       mealPlanVerified:sourceIsReal('meals'),
       gaps:gaps.map(item=>({...item,canonicalLabel:((state?.ingredientIdentities||[]).length||canonicalIngredientName({name:item.label,inventory_id:item.inventory_id})!==item.label)?canonicalIngredientName({name:item.label,inventory_id:item.inventory_id}):null,uses:Array.isArray(item.uses)?item.uses.map(use=>({...use})):[]})),

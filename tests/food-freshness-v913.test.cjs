@@ -241,3 +241,37 @@ test('285 g corn need chooses the evidenced 285 g can, not two 235 g cans',()=>{
  const products=[{id:'p1',inventory_id:'corn',package_quantity:300,package_unit:'g',product_data:{drained_weight_g:235}},{id:'p2',inventory_id:'corn',package_quantity:340,package_unit:'g',product_data:{drained_weight_g:285}}];
  assert.deepEqual(p.projectPurchaseRests({gaps:[gap],products,today:'2026-12-01',horizon:'2026-12-23'}).suggestions,[]);
 });
+
+
+test('shopping conditionally reserves old actual MHD stock without relaxing the strict plan audit',()=>{
+  const data={today:'2026-12-01',
+    inventory:[{id:'y',name:'Naturjoghurt',quantity:300,unit:'g'}],
+    lots:[{id:'yl',inventory_id:'y',unopened_packages:1,package_quantity:300,package_unit:'g',best_before_date:'2026-11-29',batch_data:{date_type:'MHD'}}],
+    meals:[
+      {meal_date:'2026-12-01',meal_type:'breakfast',status:'planned',ingredients:[{id:'a',inventory_id:'y',name:'Naturjoghurt',quantity:100,unit:'g'}]},
+      {meal_date:'2026-12-02',meal_type:'breakfast',status:'planned',ingredients:[{id:'b',inventory_id:'y',name:'Naturjoghurt',quantity:100,unit:'g'}]},
+      {meal_date:'2026-12-10',meal_type:'breakfast',status:'planned',ingredients:[{id:'c',inventory_id:'y',name:'Naturjoghurt',quantity:100,unit:'g'}]}
+    ]};
+  const snapshot=JSON.stringify(data);
+  assert.equal(p.projectRestUsage(data).coverage[0].supplied,0);
+  const review=p.projectRestUsage({...data,conditionalExisting:true});
+  assert.equal(review.coverage[0].supplied,100);
+  assert.equal(review.coverage[0].reviewQuantity,100);
+  assert.equal(review.coverage[1].reviewQuantity,100);
+  assert.equal(review.coverage[2].supplied,0,'new projected opening window is still binding');
+  assert.equal(JSON.stringify(data),snapshot);
+  data.lots[0].batch_data.date_type='use_by';
+  assert.equal(p.projectRestUsage({...data,conditionalExisting:true}).coverage[0].supplied,0);
+});
+test('confirmed opening safety limit is not converted into a soft planning warning',()=>{
+  const data={today:'2026-12-01',
+    inventory:[{id:'m',name:'H-Milch 1,5 %',quantity:500,unit:'ml'}],
+    lots:[{id:'ml',inventory_id:'m',product_id:'mp',opened_remaining_quantity:500,opened_remaining_unit:'ml',opened_packages:1,package_quantity:1000,package_unit:'ml',best_before_date:'2027-01-01',batch_data:{opened_on:'2026-11-10'}}],
+    products:[{id:'mp',product_data:{after_open_use_within_days:3}}],
+    meals:[{meal_date:'2026-12-01',meal_type:'breakfast',status:'planned',ingredients:[{id:'a',inventory_id:'m',name:'H-Milch 1,5 %',quantity:200,unit:'ml'}]}]};
+  assert.equal(p.projectRestUsage({...data,conditionalExisting:true}).coverage[0].supplied,0);
+  data.products[0].product_data={};
+  const result=p.projectRestUsage({...data,conditionalExisting:true});
+  assert.equal(result.coverage[0].supplied,200);
+  assert.equal(result.coverage[0].reviewQuantity,200);
+});
