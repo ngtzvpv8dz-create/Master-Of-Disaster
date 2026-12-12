@@ -163,7 +163,9 @@
   // Read-only, chronological physical-lot projection. Closed packs remain closed
   // until the first projected withdrawal; open remainders cannot be allocated twice.
   // Do not guess missing dates, units, compatibility or opening times.
-  function projectRestUsage({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null}={}){
+  // #542: the shopping forecast can conditionally reserve actual old stock.
+  // The strict recipe/rest audit stays unchanged unless explicitly requested.
+  function projectRestUsage({meals=[],inventory=[],lots=[],products=[],today=null,resolveStock=null,conditionalExisting=false}={}){
     const from=iso(today)||new Date().toISOString().slice(0,10);
     const uses=plannedUses(meals,from).sort(useOrder);
     const horizon=uses.reduce((m,u)=>u.date>m?u.date:m,from);
@@ -191,7 +193,10 @@
         const bought=iso(lot.purchased_on),mhd=iso(lot.best_before_date);
         const opened=iso(lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at);
         const limit=openLimit(kind,stock,product);
-        const row={id,lot,stock,kind,product,count,pack,bought,mhd,limit,frozen};
+        const dateType=String(lot.batch_data?.date_type||lot.batch_data?.expiry_type||'');
+        const hardDate=[iso(lot.batch_data?.use_by),iso(lot.batch_data?.use_by_current_lot),
+          /use.by|verbrauchsdatum/i.test(dateType)?mhd:null].filter(Boolean).sort()[0]||null;
+        const row={id,lot,stock,kind,product,count,pack,bought,mhd,limit,frozen,hardDate};
         if(frozen){
           // Frozen portions and thaw reservations are handled by the dedicated
           // freezer allocator; do not turn their old fridge MHD into a disposal warning.
@@ -239,39 +244,63 @@
         for(const s of states)add('unknown',s.stock,'Einheit für die Verwendung am '+use.date+' ist nicht eindeutig umrechenbar.');
         continue;
       }
-      let remaining=use.quantity;
+      let remaining=use.quantity,reviewQuantity=0;
       const uncertain=applicable.some(s=>s.invalid||s.segments.some(seg=>seg.amount>0&&!seg.known&&(!seg.end||seg.end>=use.date))||s.rows.some(row=>row.count>0&&!row.mhd&&s.kind!=='canned'));
-      const take=(state,row,amount)=>{
+      const take=(state,row,amount,review=false)=>{
         const inUse=quantityIn(amount,state.stock.unit,use.unit);
         if(!(inUse>0))return;
         remaining=Math.max(0,remaining-inUse);
         state.used+=amount;
-        allocations.push({ingredientId:use.ingredientId,date:use.date,mealType:use.mealType,inventoryId:state.stock.id,lotId:row.id,quantity:amount,unit:state.stock.unit});
+        if(review)reviewQuantity+=inUse;
+        allocations.push({ingredientId:use.ingredientId,date:use.date,mealType:use.mealType,inventoryId:state.stock.id,lotId:row.id,quantity:amount,unit:state.stock.unit,...(review?{requiresReview:true}:{})});
+      };
+      // Only real dates or explicit product instructions form hard safety
+      // bounds. Default personal planning windows remain review conditions.
+      const safetyEnd=(row,opened)=>{
+        const d=row.product?.product_data||{},b=row.lot?.batch_data||{};
+        const inclusive=[Number(d.max_calendar_days_from_open_including_opening_day),
+          Number(b.opened_use_within_calendar_days_including_opening_day),
+          Number(b.open_can_max_calendar_days_including_open_day)].filter(x=>Number.isInteger(x)&&x>0);
+        const explicit=[Number(d.after_open_use_within_days),Number(d.after_open_max_days),
+          Number(d.after_opening_days),Number(b.after_open_max_days),Number(b.after_open_days)].filter(x=>Number.isInteger(x)&&x>0);
+        const hours=[Number(d.use_within_hours_after_opening),Number(b.use_after_opening_hours)].filter(x=>Number.isFinite(x)&&x>0);
+        const limits=[...inclusive.map(x=>x-1),...explicit,...hours.map(x=>Math.floor(x/24))];
+        return [row.hardDate,opened&&limits.length?shift(opened,Math.min(...limits)):null].filter(Boolean).sort()[0]||null;
       };
       const segmentOrder=(a,b)=>(a.seg.end||'9999-12-31').localeCompare(b.seg.end||'9999-12-31')||(a.seg.opened||'9999-12-31').localeCompare(b.seg.opened||'9999-12-31');
       const available=applicable.flatMap(state=>state.invalid?[]:state.segments.map(seg=>({state,seg}))).sort(segmentOrder);
       for(const {state,seg} of available){
         if(remaining<=1e-8)break;
-        if(!seg.known||!seg.end||seg.end<use.date||seg.opened>use.date||!(seg.amount>0))continue;
+        if(!(seg.amount>0)||(seg.opened&&seg.opened>use.date))continue;
+        const inWindow=seg.known&&seg.end&&seg.end>=use.date;
+        const hardEnd=conditionalExisting?safetyEnd(seg.row,seg.opened):null;
+        if(hardEnd&&hardEnd<use.date)continue;
+        // Never extend a newly projected open pack's own planning window.
+        // Old *actual* remainder may only be reserved subject to review.
+        if(!inWindow&&!(conditionalExisting&&seg.actual))continue;
         const used=Math.min(seg.amount,quantityIn(remaining,use.unit,state.stock.unit));
-        seg.amount-=used;take(state,seg.row,used);
+        seg.amount-=used;take(state,seg.row,used,Boolean(conditionalExisting&&(!inWindow||seg.reviewRequired)));
       }
       const unopened=applicable.flatMap(state=>state.invalid?[]:state.rows.map(row=>({state,row}))).sort((a,b)=>(a.row.mhd||'9999-12-31').localeCompare(b.row.mhd||'9999-12-31')||(a.row.bought||'9999-12-31').localeCompare(b.row.bought||'9999-12-31'));
       for(const {state,row} of unopened){
         if(remaining<=1e-8)break;
-        if(!(row.count>0)||!(row.pack>0)||(row.mhd&&row.mhd<use.date)||(row.bought&&row.bought>use.date))continue;
-        // An unknown date must not be used to certify a perishable pack.
-        if(!row.mhd&&state.kind!=='canned')continue;
+        if(!(row.count>0)||!(row.pack>0)||(row.bought&&row.bought>use.date))continue;
+        const review=Boolean((row.mhd&&row.mhd<use.date)||(!row.mhd&&state.kind!=='canned'));
+        if(review&&!conditionalExisting)continue;
+        if(conditionalExisting&&row.hardDate&&row.hardDate<use.date)continue;
         const needed=quantityIn(remaining,use.unit,state.stock.unit);
         const full=Math.min(row.count,Math.floor((needed+1e-8)/row.pack));
-        if(full>0){row.count-=full;take(state,row,full*row.pack);}
+        if(full>0){row.count-=full;take(state,row,full*row.pack,conditionalExisting&&review);}
         if(remaining<=1e-8||row.count<=0)continue;
         const used=Math.min(row.pack,quantityIn(remaining,use.unit,state.stock.unit));
-        row.count--;take(state,row,used);
-        const end=deadline(row.bought,state.kind,{openedOn:use.date,mhd:row.mhd,item:state.stock,product:row.product});
-        if(row.pack-used>1e-8)state.segments.push({row,amount:row.pack-used,opened:use.date,end,known:true,actual:false});
+        row.count--;take(state,row,used,conditionalExisting&&review);
+        // If an existing sealed MHD item needs checking at opening, its
+        // projected remainder still obeys the full new opening window and
+        // any hard safety date; the check remains attached to every use.
+        const end=deadline(row.bought,state.kind,{openedOn:use.date,mhd:conditionalExisting&&review?null:row.mhd,item:state.stock,product:row.product});
+        if(row.pack-used>1e-8)state.segments.push({row,amount:row.pack-used,opened:use.date,end,known:true,actual:false,reviewRequired:conditionalExisting&&review});
       }
-      coverage.push({ingredientId:use.ingredientId,date:use.date,unit:use.unit,requested:use.quantity,supplied:roundQty(use.quantity-remaining),uncertain});
+      coverage.push({ingredientId:use.ingredientId,date:use.date,unit:use.unit,requested:use.quantity,supplied:roundQty(use.quantity-remaining),uncertain,...(conditionalExisting?{reviewQuantity:roundQty(reviewQuantity)}:{})});
       if(remaining>1e-8){
         shortages.push({ingredientId:use.ingredientId,date:use.date,quantity:roundQty(remaining),unit:use.unit});
         add('lot',states[0].stock,'Am '+use.date+' fehlen nach chronologischer Chargenprüfung '+roundQty(remaining)+' '+use.unit+' aus bestätigtem Bestand. Einkauf oder Rezept und offene Chargen prüfen.');
