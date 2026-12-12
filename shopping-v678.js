@@ -1232,13 +1232,13 @@
     return {label:[product.brand,product.product_name,product.variant].filter(Boolean).join(' · ')||row.label,...measure,productId:product.id,inventoryId:product.inventory_id||null,purchaseData:{article_choice:'known',outer_package_count:match.count,...(match.drainedPack?{nominal_package_g:Number(product.package_quantity),drained_weight_g:match.drainedPack}: {})}};
   }
   function articleChoiceMarkup(row){
-    if(row.blockPurchase||!['now','cart'].includes(row.section)||(!row.articleTest&&row.category!=='Lebensmittel'))return '';
+    if(row.blockPurchase||row.section!=='now'||row.inCart||(!row.articleTest&&row.category!=='Lebensmittel'))return '';
     const choices=articleChoices(row),first=choices[0];
     const attr=' data-article-row="'+esc(row.id)+'"';
-    return '<div class="shopping-article-choice-v961" style="display:grid;gap:6px;grid-column:1/-1;margin-top:8px">'
-      +(first?'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="'+esc(first.product.id)+'" style="white-space:normal;min-width:0;padding:8px">✓ Vorschlag übernehmen: '+esc(productLabel(first.product))+' · '+esc(first.count)+' ×</button>':'')
-      + '<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="known">Anderen bekannten Artikel wählen</button>'
-      +'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="new">+ Neuer Artikel · Daten später</button></div>';
+    return '<div class="shopping-article-choice-v961 shopping-actions-v643" role="group" aria-label="Artikel auswählen">'
+      +(first?'<button type="button" class="is-proposal-v963"'+attr+' data-article-choice="'+esc(first.product.id)+'" title="'+esc(productLabel(first.product)+' · '+first.count+' ×')+'" aria-label="'+esc('Vorschlag übernehmen: '+productLabel(first.product)+' · '+first.count+' ×')+'">✓ Vorschlag</button>':'')
+      +'<button type="button"'+attr+' data-article-choice="known" aria-label="Anderen bekannten Artikel wählen">Anderer Artikel</button>'
+      +'<button type="button"'+attr+' data-article-choice="new" aria-label="Neuer Artikel · Daten später">＋ Neu</button></div>';
   }
   function newArticleQueueMarkup(){
     const cartKeys=new Set([...rowMap.values()].filter(r=>r.inCart).map(r=>String(r.key)));
@@ -1288,7 +1288,8 @@
       ?'<button type="button" class="is-quiet" data-shopping-delete="'+esc(row.id)+'">Entfernen</button>'
       :'';
 
-    const substituteAction=row.section!=='later'&&row.section!=='extra'&&row.section!=='stockup'
+    const articleChoice=articleChoiceMarkup(row);
+    const substituteAction=row.section==='now'&&!row.inCart&&!articleChoice
       ?'<button type="button" class="'+(row.substitution?'is-substitute-v698':'')+'" data-shopping-substitute="'+esc(row.id)+'">'+(row.substitution?'Ersatz ändern':'Ersatz')+'</button>'
       :'';
 
@@ -1312,7 +1313,7 @@
       +retailerLine
       +freshnessNote
       +'</div>'
-      +articleChoiceMarkup(row)
+      +articleChoice
       +'<div class="shopping-item-foot-v643"><div class="shopping-badges-v643">'+badges+'</div><div class="shopping-actions-v643">'+postpone+substituteAction+completeAction+skipAction+remove+'</div></div>'
       +'</article>';
   }
@@ -1348,10 +1349,10 @@
         const amount=[qty>0?fmtQty(qty,lot.package_unit):'',opened>0?fmtQty(opened,lot.opened_remaining_unit||lot.package_unit):''].filter(Boolean).join(' + ');
         const disabled=!(lot.updated_at&&stock&&amount)?' disabled':'';
         const attrs=' data-stock-review-lot="'+esc(lot.id)+'" data-stock-review-version="'+esc(lot.updated_at||'')+'"';
-        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px"><button type="button" class="shopping-stock-review-good-v960" style="min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;border:1px solid #388a57;border-radius:10px;background:rgba(38,128,73,.12);color:inherit;font:inherit;padding:8px;cursor:pointer"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-stock-review-discard-v960" style="min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;border:1px solid #a34a4a;border-radius:10px;background:rgba(163,74,74,.12);color:inherit;font:inherit;padding:8px;cursor:pointer"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
+        cards.push('<article class="shopping-item-v643 shopping-stock-review-card-v963"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960 shopping-actions-v643" role="group" aria-label="Vorrat prüfen"><button type="button" class="shopping-stock-review-good-v960"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-stock-review-discard-v960"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
       }
       if(!lots.length||item.unresolvedReview){
-        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
+        cards.push('<article class="shopping-item-v643 shopping-stock-review-card-v963"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
       }
     }
     if(test)return '<div class="shopping-list-v643">'+cards.join('')+'</div>';
@@ -3295,7 +3296,7 @@
       const id=button.dataset.articleRow;
       const fixture=ARTICLE_TEST_ROWS_V961.find(f=>f.id===id);
       const row=fixture?{...fixture,articleTest:true,section:'now',category:'Lebensmittel'}:rowMap.get(id);
-      if(!row)return;
+      if(!row||row.section!=='now'||row.inCart)return;
       const choice=button.dataset.articleChoice;
       const siblings=[...root.querySelectorAll('[data-article-choice]')].filter(b=>b.dataset.articleRow===id);
       siblings.forEach(b=>b.disabled=true);
