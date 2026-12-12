@@ -409,7 +409,7 @@ test('V961 concrete corn proposal and alternative preserve drained stock quantit
   const {f,sh}=decemberModules(),d=reviewFixture();
   const gaps=f.deriveShopping(d);
   connect(sh,d,gaps);
-  const corn=sh.buildRows().find(r=>/sonnenmais/i.test(r.label));
+  const corn=sh.buildRows().find(r=>/mais/i.test(r.label));
   assert.ok(corn);
   const choices=sh.articleChoices(corn);
   assert.equal(choices[0].product.id,'corn-big');
@@ -427,7 +427,7 @@ test('V961 concrete corn proposal and alternative preserve drained stock quantit
 test('V961 new article has no invented product, inventory or actual quantity and enters the pending list',()=>{
   const {f,sh}=decemberModules(),d=reviewFixture();
   const gaps=f.deriveShopping(d);connect(sh,d,gaps);
-  const corn=sh.buildRows().find(r=>/sonnenmais/i.test(r.label));
+  const corn=sh.buildRows().find(r=>/mais/i.test(r.label));
   const p=sh.articleSelectionPayload(corn,'new');
   assert.equal(p.productId,null);assert.equal(p.inventoryId,null);assert.equal(p.quantity,null);assert.equal(p.unit,null);
   assert.equal(p.purchaseData.new_article_pending,true);
