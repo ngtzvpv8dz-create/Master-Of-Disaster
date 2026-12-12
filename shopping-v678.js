@@ -1252,7 +1252,7 @@
   }
   function articleTestMarkup(){
     return '<details class="shopping-section-v643 is-article-test-v961" '+(articleTestOpenV961?'open':'')+'><summary><strong>TESTBEREICH · Artikelauswahl (3)</strong></summary><p>Nur Simulation. Keine echten Käufe, keine Bestands- oder Stammdatenbuchung.</p>'
-      +ARTICLE_TEST_ROWS_V961.map(f=>{const row={...f,articleTest:true,section:'now',category:'Lebensmittel'},selection=articleTestStateV961[f.id];return '<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · '+esc(f.label)+'</strong><b>'+esc(f.need)+'</b></div>'+articleChoiceMarkup(row)+(selection?'<p>'+esc(selection.purchaseData.new_article_pending?'TEST · Produktstammerweiterung offen':'TEST · gewählt: '+selection.label)+'</p>':'')+'</article>';}).join('')
+      +ARTICLE_TEST_ROWS_V961.map(f=>{const row={...f,articleTest:true,section:'now',category:'Lebensmittel'},selection=articleTestStateV961[f.id];return '<article class="shopping-item-v643 shopping-article-test-card-v963"><div class="shopping-item-main-v643"><strong>TEST · '+esc(f.label)+'</strong><b>'+esc(f.need)+'</b></div>'+articleChoiceMarkup(row)+(selection?'<p class="shopping-article-test-result-v963">'+esc(selection.purchaseData.new_article_pending?'TEST · Produktstammerweiterung offen':'TEST · gewählt: '+selection.label)+'</p>':'')+'</article>';}).join('')
       +'<div class="shopping-review-v644" data-test-new-article-queue><strong>TEST · Produktstamm erweitern</strong>'+ARTICLE_TEST_ROWS_V961.filter(row=>isNewArticlePending(articleTestStateV961[row.id])).map(row=>'<p>TEST · '+esc(row.label)+' · Daten offen</p>').join('')+'</div><button type="button" class="shopping-add-entry-v683" data-article-test-reset>Test zurücksetzen</button></details>';
   }
   function rowMarkup(row){
@@ -1302,7 +1302,7 @@
         +(row.freshnessIssues||[]).map(issue=>'<span>'+esc(issue.message)+'</span>').join('')
         +'</div>'
       :'';
-    return '<article class="shopping-item-v643 '+(row.inCart?'is-cart ':'')+(row.substitution?'has-substitution-v698':'')+'">'
+    return '<article class="shopping-item-v643 '+(row.inCart?'is-cart ':'')+(row.substitution?'has-substitution-v698 ':'')+(articleChoice?'has-article-choice-v963':'')+'">'
       +'<div class="shopping-item-main-v643"><strong>'+esc(row.canonicalLabel||row.label)+'</strong><b>'+esc(row.primary||'')+'</b></div>'
       +substitution
       +'<button type="button" class="shopping-cart-v643 '+(row.inCart?'is-active':'')+'" data-shopping-cart="'+esc(row.id)+'" aria-label="'+(row.inCart?'Aus dem Einkaufswagen':row.blockPurchase?'Kauf zunächst gesperrt':'In den Einkaufswagen')+'" aria-pressed="'+row.inCart+'" '+(row.blockPurchase&&!row.inCart?'disabled title="Zuerst Frische-/Verbrauchsplanung korrigieren"':'')+'>'+cartIcon()+'</button>'
@@ -1330,7 +1330,7 @@
       inventory:[{id:STOCK_REVIEW_TEST_ID_V962,name:'TEST · Testgemüse',unit:'g'}]
     };
     return '<section class="shopping-section-v643 is-stock-review-test-v962"><header><div><span>TEST · VORRAT PRÜFEN</span><small>Fiktiver Vorrat · keine echten Buchungen</small></div><strong>1</strong></header>'
-      +(t.status==='unchecked'?stockReviewMarkup(testData,true):'<div class="shopping-list-v643"><article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · Testgemüse</strong><b>'+esc(t.status==='good'?'Noch gut bestätigt':'Verderb bestätigt')+'</b></div><div class="shopping-item-meta-v643"><span>Testbestand: '+esc(fmtQty(t.quantity,'g'))+'</span><span>Simulierter Einkaufsbedarf: '+esc(fmtQty(300-t.quantity,'g'))+'</span><span>Nur Test · echter Bestand unverändert.</span></div></article></div>')
+      +(t.status==='unchecked'?stockReviewMarkup(testData,true):'<div class="shopping-list-v643"><article class="shopping-item-v643 shopping-stock-review-card-v963"><div class="shopping-item-main-v643"><strong>TEST · Testgemüse</strong><b>'+esc(t.status==='good'?'Noch gut bestätigt':'Verderb bestätigt')+'</b></div><div class="shopping-item-meta-v643"><span>Testbestand: '+esc(fmtQty(t.quantity,'g'))+'</span><span>Simulierter Einkaufsbedarf: '+esc(fmtQty(300-t.quantity,'g'))+'</span><span>Nur Test · echter Bestand unverändert.</span></div></article></div>')
       +'<button type="button" class="shopping-add-entry-v683" data-stock-review-test-reset>Test zurücksetzen (300 g)</button></section>';
   }
   function stockReviewMarkup(data=state.food,test=false){
