@@ -34,14 +34,16 @@ test('shopping forecast integrates variants, provisional whole fruit and actual 
  vm.runInNewContext(source,{window:w,document:{readyState:'loading',addEventListener(){}},MutationObserver:class{},Date:FixedDate,Intl,console});
  const meal=(date,name,quantity)=>({meal_date:date,meal_type:'dinner',status:'planned',ingredients:[{name,quantity,unit:'g'}]});
  const data={inventory,products:[],lots:[{inventory_id:'m',purchased_on:'2026-11-21',package_quantity:1,package_unit:'Stück',unopened_packages:1}],meals:[meal('2026-11-26','Spinat TK',300),meal('2026-11-27','Blattspinat, tiefgekühlt',50),meal('2026-11-25','Mango (essbar)',170),meal('2026-11-29','Couscous',100),meal('2026-11-27','Reis',45)]};
- const gaps=w.__testDerive(data);
- assert(!gaps.some(g=>/spinat|reis/i.test(g.label)));
- assert(gaps.some(g=>/mango/i.test(g.label)&&g.unit==='Stück'&&g.missing===1),'old fruit stays in physical stock but does not cover a meal beyond its planned freshness window');
+ const reviews=[];const gaps=w.__testDerive(data,reviews);
+ assert(!gaps.some(g=>/spinat|reis|mango/i.test(g.label)));
+ assert(reviews.some(g=>/mango/i.test(g.label)&&g.unit==='Stück'&&g.quantity===1),'existing old fruit is reserved conditionally, not bought automatically');
  assert.equal(inventory.find(i=>i.id==='m').quantity,1);
  assert(gaps.some(g=>g.label==='Couscous'&&g.missing===12));
- const later=w.__testDerive({...data,meals:[meal('2026-12-01','Mango (essbar)',170)]});
- assert(later.some(g=>/mango/i.test(g.label)&&g.unit==='Stück'&&g.missing===1&&g.buyFrom==='2026-11-28'));
- assert(p.gapIssues(later[0],[]).some(i=>i.type==='window'&&i.block));
+ const laterReviews=[];const later=w.__testDerive({...data,meals:[meal('2026-12-01','Mango (essbar)',170)]},laterReviews);
+ assert.equal(later.length,0);assert(laterReviews.some(g=>/mango/i.test(g.label)&&g.date==='2026-12-01'));
+ const absent=w.__testDerive({...data,inventory:inventory.map(i=>i.id==='m'?{...i,quantity:0}:i),lots:[],meals:[meal('2026-12-01','Mango (essbar)',170)]});
+ assert(absent.some(g=>/mango/i.test(g.label)&&g.unit==='Stück'&&g.missing===1&&g.buyFrom==='2026-11-28'));
+ assert(p.gapIssues(absent[0],[]).some(i=>i.type==='window'&&i.block));
 });
 
 test('explicit variety and genuinely flexible family share physical stock once',()=>{
