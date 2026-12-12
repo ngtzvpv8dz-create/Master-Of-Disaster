@@ -1209,6 +1209,15 @@
       +'</article>';
   }
 
+  // A review is not a purchase, cart entry or stock mutation. It remains
+  // separate from receipt review and from the calculated shopping deficit.
+  function stockReviewMarkup(){
+    const items=state.food?.stockReviews||[];
+    if(!items.length)return '';
+    return '<section class="shopping-section-v643 is-stock-review"><header><div><span>VORHANDENEN VORRAT PRÜFEN</span><small>Kein automatischer Nachkauf · tatsächlicher Bestand bleibt erhalten</small></div><strong>'+items.length+'</strong></header><div class="shopping-list-v643">'
+      +items.map(item=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div></article>').join('')
+      +'</div></section>';
+  }
   function sectionMarkup(id,title,subtitle,rows,footerAction=''){
     return '<section class="shopping-section-v643 is-'+id+'">'
       +'<header><div><span>'+esc(title)+'</span><small>'+esc(subtitle)+'</small></div><strong>'+rows.length+'</strong></header>'
@@ -1746,15 +1755,6 @@
     return result.data;
   }
 
-  // A review is not a purchase, cart entry or stock mutation. It remains
-  // separate from receipt review and from the calculated shopping deficit.
-  function stockReviewMarkup(){
-    const items=state.food?.stockReviews||[];
-    if(!items.length)return '';
-    return '<section class="shopping-section-v643 is-stock-review"><header><div><span>VORHANDENEN VORRAT PRÜFEN</span><small>Kein automatischer Nachkauf · tatsächlicher Bestand bleibt erhalten</small></div><strong>'+items.length+'</strong></header><div class="shopping-list-v643">'
-      +items.map(item=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div></article>').join('')
-      +'</div></section>';
-  }
   function shell(){
     const rows=buildRows();
     const now=rows.filter(row=>row.section==='now');
