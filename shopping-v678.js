@@ -3101,8 +3101,7 @@
           await reload();
         }else{
           if(!api?.openShoppingReviewDiscard)throw new Error('Vorratsprüfung nicht verfügbar. Bitte App aktualisieren.');
-          const modal=api.openShoppingReviewDiscard(lot,version);
-          refreshAfterFoodModal(modal);
+          api.openShoppingReviewDiscard(lot,version,()=>reload());
         }
       }catch(error){alert(error?.message||'Prüfung konnte nicht gespeichert werden.');}
       finally{siblings.forEach(b=>b.disabled=false);}
