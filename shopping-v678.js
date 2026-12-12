@@ -15,6 +15,9 @@
   let state={general:[],food:null,reviews:[],products:[],aliases:[],substitutions:[],skips:[],skippedRows:[],checkouts:[],checkoutItems:[],checkoutReceipts:[],receipts:[],financeItems:[],treatDecisions:[],loading:false,error:'',foodError:''};
   let loadPromise=null;
   let rowMap=new Map();
+  let pendingNewArticlePurchasesV961=[];
+  let pendingNewArticleErrorV961='';
+  const articleSelectionBusyV961=new Set();
   let hubPatched=false;
   let originalHubShow=null;
   let originalHubOpen=null;
@@ -301,6 +304,29 @@
         state.checkoutReceipts=[];
       }
 
+      // Load unresolved new-product intentions independently of active checkouts.
+      // A receipt that could not be matched must not silently erase the queue.
+      pendingNewArticleErrorV961='';
+      try{
+        const pending=[];
+        for(let offset=0;;offset+=200){
+          const result=await supabase.from('shopping_checkout_items')
+            .select('id,checkout_id,label,original_label,product_id,inventory_applied_at,purchase_data,created_at')
+            .eq('user_id',user.id).contains('purchase_data',{new_article_pending:true}).is('product_id',null).is('inventory_applied_at',null)
+            .order('created_at',{ascending:true}).order('id',{ascending:true}).range(offset,offset+199);
+          if(result.error)throw result.error;
+          const batch=result.data||[];pending.push(...batch.filter(x=>isNewArticlePending(x)&&!x.product_id&&!x.inventory_applied_at));
+          if(batch.length<200)break;
+        }
+        const ignored=new Set();
+        for(let offset=0;offset<pending.length;offset+=100){
+          const result=await supabase.from('shopping_receipt_reviews').select('checkout_item_id,status').eq('user_id',user.id).in('checkout_item_id',pending.slice(offset,offset+100).map(i=>i.id));
+          if(result.error)throw result.error;
+          const groups=new Map();for(const x of result.data||[]){const k=String(x.checkout_item_id||'');const g=groups.get(k)||[];g.push(x.status);groups.set(k,g);}
+          for(const [k,g] of groups)if(g.length&&g.every(status=>status==='ignored'||status==='confirmed'))ignored.add(k);
+        }
+        pendingNewArticlePurchasesV961=pending.filter(i=>!ignored.has(String(i.id)));
+      }catch(error){pendingNewArticlePurchasesV961=[];pendingNewArticleErrorV961=error?.message||String(error);}
       state.foodError='';
       try{
         const foodApi=window.__modFoodV544;
@@ -518,7 +544,7 @@
   function shoppingPackSuggestion(item){
     const pick=shoppingPackChoices(item)[0];
     if(!pick){
-      if(item?.unit==='g'&&/^(?:lauch|frühlings)zwiebeln?$/i.test(String(item.label||''))&&(state.products||[]).some(p=>p.active!==false&&p.package_unit==='Bund'&&(item.purchaseInventoryIds||[]).includes(p.inventory_id)))return 'Packungsvorschlag: 1 Bund (tatsächliches Gewicht prüfen)';
+      if(item?.unit==='g'&&/^(?:lauch|frühlings)zwiebeln?$/i.test(String(item.label||''))&&(state.products||[]).some(p=>p.active!==false&&p.package_unit==='Bund'&&((item.purchaseInventoryIds||[]).map(String).includes(String(p.inventory_id))||String(item.inventory_id||'')===String(p.inventory_id||'')||(state.food?.inventory||[]).some(stock=>String(stock.id)===String(p.inventory_id)&&familyText(stock.family_name||'')===familyText(item.label||'')))))return 'Packungsvorschlag: 1 Bund (tatsächliches Gewicht prüfen)';
       return '';
     }
     const count=pick.count;
@@ -1169,8 +1195,8 @@
     return item?.purchase_data?.new_article_pending===true||item?.purchaseData?.new_article_pending===true;
   }
   function articleChoices(row){
-    if(row.articleTest)return row.products.map((product,index)=>({product,count:row.id==='test-v961-corn'&&index===1?2:row.id==='test-v961-tofu'&&index===0?2:1,perPack:Number(product.package_quantity),displayUnit:product.package_unit}));
-    const need=row.articleNeed||{label:row.label,missing:cartPlannedQuantity(row),unit:cartPlannedUnit(row),inventory_id:row.foodAction?.stockId};
+    if(row.articleTest)return row.products.map((product,index)=>({product,count:row.id==='test-v961-corn'&&index===1?2:row.id==='test-v961-tofu'&&index===0?2:1,perPack:row.id==='test-v961-corn'?(index===0?285:235):Number(product.package_quantity),drainedPack:row.id==='test-v961-corn'?(index===0?285:235):null,displayUnit:product.package_unit}));
+    const need=row.articleNeed?{...row.articleNeed,missing:row.foodAction?.stockQuantity??row.articleNeed.missing,unit:row.foodAction?.stockUnit||row.articleNeed.unit}:{label:row.label,missing:cartPlannedQuantity(row),unit:cartPlannedUnit(row),inventory_id:row.foodAction?.stockId};
     const direct=row.general?.product_id?(state.products||[]).find(p=>String(p.id)===String(row.general.product_id)):null;
     const matches=shoppingPackChoices(need);
     // Exact, already resolved inventory IDs are stronger than a family name.
@@ -1181,14 +1207,27 @@
       const q=Number(direct.package_quantity);
       if(q>0&&direct.package_unit===cartPlannedUnit(row))compatible.unshift({product:direct,perPack:q,displayUnit:direct.package_unit,count:Math.max(1,Math.ceil(Number(cartPlannedQuantity(row))/q))});
     }
-    return compatible.filter(m=>m.product.active!==false);
+    return compatible.filter(m=>m.product.active!==false&&articlePurchaseMeasure(m,row)!==null);
+  }
+  function articlePurchaseMeasure(match,row){
+    const p=match.product;
+    const stock=(state.food?.inventory||[]).find(i=>String(i.id)===String(p.inventory_id));
+    const unit=String(stock?.unit||p.package_unit||match.displayUnit||'');
+    let amount=null;
+    if(match.drainedPack&&unit==='g')amount=match.drainedPack;
+    else if(unit===p.package_unit)amount=Number(p.package_quantity);
+    else if(unit===match.displayUnit)amount=Number(match.perPack);
+    else if(unit==='Stück'&&Number(p.servings_per_package)>0)amount=Number(p.servings_per_package);
+    if(!unit||!Number.isFinite(amount)||amount<=0||!Number.isSafeInteger(match.count)||match.count<=0)return null;
+    return {quantity:match.count*amount,unit};
   }
   function articleSelectionPayload(row,choice){
     if(choice==='new')return {label:row.label,quantity:null,unit:null,productId:null,inventoryId:null,purchaseData:{new_article_pending:true}};
     const match=articleChoices(row).find(x=>String(x.product.id)===String(choice));
     if(!match)throw new Error('Produktvorschlag nicht mehr verfügbar. Bitte neu laden.');
     const product=match.product;
-    return {label:product.product_name||row.label,quantity:match.count*Number(product.package_quantity||match.perPack),unit:product.package_unit||match.displayUnit,productId:product.id,inventoryId:product.inventory_id||null,purchaseData:{article_choice:'known',outer_package_count:match.count}};
+    const measure=articlePurchaseMeasure(match,row);if(!measure)throw new Error('Kaufmenge nicht eindeutig. Bitte Kaufdetails prüfen.');
+    return {label:[product.brand,product.product_name,product.variant].filter(Boolean).join(' · ')||row.label,...measure,productId:product.id,inventoryId:product.inventory_id||null,purchaseData:{article_choice:'known',outer_package_count:match.count,...(match.drainedPack?{nominal_package_g:Number(product.package_quantity),drained_weight_g:match.drainedPack}: {})}};
   }
   function articleChoiceMarkup(row){
     if(row.blockPurchase||!['now','cart'].includes(row.section)||(!row.articleTest&&row.category!=='Lebensmittel'))return '';
@@ -1196,21 +1235,22 @@
     const attr=' data-article-row="'+esc(row.id)+'"';
     return '<div class="shopping-article-choice-v961" style="display:grid;gap:6px;grid-column:1/-1;margin-top:8px">'
       +(first?'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="'+esc(first.product.id)+'" style="white-space:normal;min-width:0;padding:8px">✓ Vorschlag übernehmen: '+esc(productLabel(first.product))+' · '+esc(first.count)+' ×</button>':'')
-      +(choices.length>1?'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="known">Anderen bekannten Artikel wählen</button>':'')
+      + '<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="known">Anderen bekannten Artikel wählen</button>'
       +'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="new">+ Neuer Artikel · Daten später</button></div>';
   }
   function newArticleQueueMarkup(){
     const cart=(state.substitutions||[]).filter(s=>s.status==='cart'&&isNewArticlePending(s));
-    const purchases=(state.checkoutItems||[]).filter(i=>isNewArticlePending(i)&&!i.inventory_applied_at&&!i.product_id);
+    const purchases=pendingNewArticlePurchasesV961;
+    const error=pendingNewArticleErrorV961;
     const reviews=(state.reviews||[]).filter(r=>r.status==='new_product_pending');
     const entries=[...cart.map(s=>({label:s.original_label,stage:'Im Wagen · Produktdaten offen'})),...purchases.map(i=>({label:i.original_label||i.label,stage:'Kauf vorgemerkt · Bon/Produkt prüfen'})),...reviews.filter(r=>!purchases.some(i=>String(i.id)===String(r.checkout_item_id))).map(r=>({label:r.receipt_label,stage:'Bonposition · Produktdaten offen'}))];
-    if(!entries.length)return '';
-    return '<section class="shopping-section-v643 is-new-article-queue-v961"><header><div><span>PRODUKTSTAMM ERWEITERN</span><small>Offene Artikel · keine automatische Produkt- oder Vorratsbuchung</small></div><strong>'+entries.length+'</strong></header><div class="shopping-list-v643">'+entries.map(i=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(i.label)+'</strong><b>Offen</b></div><div class="shopping-item-meta-v643">'+esc(i.stage)+'</div></article>').join('')+'</div></section>';
+    if(!entries.length&&!error)return '';
+    return '<section class="shopping-section-v643 is-new-article-queue-v961"><header><div><span>PRODUKTSTAMM ERWEITERN</span><small>Offene Artikel · keine automatische Produkt- oder Vorratsbuchung</small></div><strong>'+entries.length+'</strong></header><div class="shopping-list-v643">'+(error?'<p role="alert">Produktstamm-Erweiterung konnte nicht vollständig geladen werden. '+esc(error)+'</p>':'')+entries.map(i=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(i.label)+'</strong><b>Offen</b></div><div class="shopping-item-meta-v643">'+esc(i.stage)+'</div></article>').join('')+'</div></section>';
   }
   function articleTestMarkup(){
     return '<details class="shopping-section-v643 is-article-test-v961" '+(articleTestOpenV961?'open':'')+'><summary><strong>TESTBEREICH · Artikelauswahl (3)</strong></summary><p>Nur Simulation. Keine echten Käufe, keine Bestands- oder Stammdatenbuchung.</p>'
       +ARTICLE_TEST_ROWS_V961.map(f=>{const row={...f,articleTest:true,section:'now',category:'Lebensmittel'},selection=articleTestStateV961[f.id];return '<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · '+esc(f.label)+'</strong><b>'+esc(f.need)+'</b></div>'+articleChoiceMarkup(row)+(selection?'<p>'+esc(selection.purchaseData.new_article_pending?'TEST · Produktstammerweiterung offen':'TEST · gewählt: '+selection.label)+'</p>':'')+'</article>';}).join('')
-      +'<button type="button" class="shopping-add-entry-v683" data-article-test-reset>Test zurücksetzen</button></details>';
+      +'<div class="shopping-review-v644" data-test-new-article-queue><strong>TEST · Produktstamm erweitern</strong>'+ARTICLE_TEST_ROWS_V961.filter(row=>isNewArticlePending(articleTestStateV961[row.id])).map(row=>'<p>TEST · '+esc(row.label)+' · Daten offen</p>').join('')+'</div><button type="button" class="shopping-add-entry-v683" data-article-test-reset>Test zurücksetzen</button></details>';
   }
   function rowMarkup(row){
     const retailer=shoppingRetailerHint(row);
@@ -1493,9 +1533,10 @@
   }
 
   function reviewCandidate(review){
-    if(!review||review.status==='new_product_pending')return null;
+    if(!review)return null;
     const direct=review.product_id?(state.products||[]).find(p=>String(p.id)===String(review.product_id)):null;
     if(direct)return direct;
+    if(review.status==='new_product_pending')return null;
     const checkoutItem=review.checkout_item_id?(state.checkoutItems||[]).find(item=>String(item.id)===String(review.checkout_item_id)):null;
     const fromPurchase=checkoutItem?.product_id?(state.products||[]).find(p=>String(p.id)===String(checkoutItem.product_id)):null;
     if(fromPurchase)return fromPurchase;
@@ -1584,7 +1625,9 @@
     const innerCount=Math.max(0,Number(productData.inner_units_total)||0);
     const innerQty=Math.max(0,Number(productData.inner_unit_quantity_g||candidate.serving_quantity)||0);
     const innerUnit=String(candidate.serving_unit||candidate.package_unit||'g');
-    const autoQuantity=candidate.package_quantity?Number(candidate.package_quantity)*receiptCount:null;
+    const drained=Number(candidate.product_data?.drained_weight_g);
+    const stock=(state.food?.inventory||[]).find(i=>String(i.id)===String(candidate.inventory_id));
+    const autoQuantity=candidate.package_quantity?(candidate.package_unit==='g'&&Number.isFinite(drained)&&drained>0&&drained<=Number(candidate.package_quantity)&&(!stock||stock.unit==='g')?drained:Number(candidate.package_quantity))*receiptCount:null;
     const quantity=Number(existing?.quantity)>0?Number(existing.quantity):(autoQuantity||Number(finance?.quantity)||1);
     const unit=String(existing?.unit||candidate.package_unit||finance?.unit||'Stück');
     const packageCount=Number(existing?.package_count)>0
@@ -1716,7 +1759,7 @@
     return '<section id="shoppingReviewV647" class="shopping-review-v644"><header><div><span>PHASE 4 · BON & PRODUKTE PRÜFEN</span><small>Bontext dem Produktstamm zuordnen · mit ✓ Passt wird der Food-Bestand genau einmal gebucht</small></div><strong>'+reviews.length+'</strong></header><div class="shopping-review-list-v644">'
       +reviews.map(review=>{
         const candidate=reviewCandidate(review);
-        const pending=review.status==='new_product_pending';
+        const pending=review.status==='new_product_pending'&&!candidate;
         const receipt=receiptMeta(review);
         return '<article class="shopping-review-item-v644 '+(pending?'is-pending-data':'')+'">'
           +'<div class="shopping-review-copy-v644"><small>'+esc(review.retailer||'Händler')+(receipt.detail?' · '+esc(receipt.detail):'')+'</small><strong>'+esc(review.receipt_label||'Bonposition')+'</strong>'
@@ -2243,7 +2286,7 @@
     const initialLabel=existing?.replacement_label||selectedProduct?.product_name||'';
     const initialQuantity=existing?.replacement_quantity??selectedProduct?.package_quantity??originalQuantity??'';
     const initialUnit=existing?.replacement_unit||selectedProduct?.package_unit||originalUnit;
-    const existingPurchaseData=existing?.purchase_data||{};
+    const existingPurchaseData={...(existing?.purchase_data||{})};delete existingPurchaseData.new_article_pending;delete existingPurchaseData.article_choice;
     const initialPieces=existingPurchaseData.piece_count??(String(initialUnit).toLocaleLowerCase('de-DE')==='stück'?initialQuantity:'');
     const initialWeight=existingPurchaseData.estimated_total_weight_g??'';
 
@@ -2503,6 +2546,7 @@
           const purchaseData=(base.substitutionId||base.source==='general')
             ?parseShoppingExtraData(shoppingExtraInputValues(node),quantity,unit,base.purchaseData||{})
             :{...(base.purchaseData||{})};
+          if(productId)delete purchaseData.new_article_pending;
           return {
             ...base,quantity,unit,packageCount,bestBefore,productId,inventoryId,lots,purchaseData,
             note:[base.note,lots.some(lot=>lot.bestBefore)?'MHD beim Kauf chargenbezogen bestätigt.':null].filter(Boolean).join(' · ')||null
@@ -2584,8 +2628,8 @@
         &&String(a.normalized_label||'')===normalized
         &&String(a.retailer||'').trim().toLocaleLowerCase('de-DE')===String(tx.merchant||'').trim().toLocaleLowerCase('de-DE')
       );
-      const pendingNew=isNewArticlePending(matchedCheckout)&&!matchedCheckout?.product_id;
-      const candidateProduct=pendingNew?null:(matchedCheckout?.product_id||alias?.product_id||null);
+      const pendingNew=(existing?.status==='new_product_pending'&&!existing.product_id)||(isNewArticlePending(matchedCheckout)&&!matchedCheckout?.product_id);
+      const candidateProduct=pendingNew?null:(existing?.product_id||matchedCheckout?.product_id||alias?.product_id||null);
       const row={
         user_id:user.id,finance_item_id:item.id,checkout_id:checkoutId,checkout_item_id:matchedCheckout?.id||null,
         retailer:tx.merchant||'Unbekannter Händler',
