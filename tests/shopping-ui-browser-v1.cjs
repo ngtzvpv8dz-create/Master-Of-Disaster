@@ -60,6 +60,7 @@ async function check(browser,label,width,height){
   try{
     page=await ctx.newPage();
     page.on('pageerror',e=>failures.push(e.message));
+    page.on('dialog',async dialog=>{console.error('Browser dialog:',dialog.message());await dialog.dismiss();});
     await page.goto(base+'/?shopping-browser-smoke='+label,
       {waitUntil:'domcontentloaded',timeout:60000});
     await page.locator('main.app').waitFor({timeout:20000});
@@ -168,7 +169,19 @@ async function check(browser,label,width,height){
     await page.locator('#test-stock-discard-modal').waitFor({state:'visible'});
     await page.locator('#test-stock-discard-modal button').click();
     await review.locator('[data-stock-review-action="good"]').click();
-    await review.waitFor({state:'hidden',timeout:15000});
+    try{
+      await page.waitForFunction(()=>window.__stockReviewCalls.length===2,{},{timeout:5000});
+      await review.waitFor({state:'hidden',timeout:10000});
+    }catch(error){
+      console.error('Stock review diagnostics',await page.evaluate(()=>({
+        calls:window.__stockReviewCalls,
+        reviews:window.__modShoppingV678.getState().food?.stockReviews,
+        good:document.querySelector('[data-stock-review-action="good"]')?.outerHTML,
+        snapshot:typeof window.__modFoodV544.getShoppingSnapshot,
+        reviewApi:typeof window.__modFoodV544.reviewShoppingStockLot
+      })));
+      throw error;
+    }
     const calls=await page.evaluate(()=>window.__stockReviewCalls);
     assert.deepEqual(calls,[
       {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'open-discard'},
