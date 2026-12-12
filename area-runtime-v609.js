@@ -55,7 +55,7 @@
       './food-stock-resolver-v746.js?v=20261212-v959-shopping-real-stock',
       './food-freshness-v913.js?v=20261212-v959-shopping-real-stock',
       './food-v544.js?v=20261212-v959-shopping-real-stock',
-      './food-nutrition-v711.js?v=20261211-v958-finance-payments',
+      './food-nutrition-v711.js?v=20261212-v959-shopping-real-stock',
       './food-extra-snacks-v828.js?v=20261209-v957-optional-stockup','./food-planned-extras-v880.js?v=890-safe-anchor'
     ],
     shopping:[
@@ -65,7 +65,7 @@
       './food-stock-resolver-v746.js?v=20261212-v959-shopping-real-stock',
       './food-freshness-v913.js?v=20261212-v959-shopping-real-stock',
       './food-v544.js?v=20261212-v959-shopping-real-stock',
-      './food-nutrition-v711.js?v=20261211-v958-finance-payments',
+      './food-nutrition-v711.js?v=20261212-v959-shopping-real-stock',
       './shopping-v678.js?v=20261212-v959-shopping-real-stock'
     ],
     kistology:[
@@ -157,10 +157,10 @@
     sport:['./sport-v626.js?v=847-history-edit-verified','./sport-circuit-v682.js?v=683-active-priority'],
     food:['./food-freshness-v913.js?v=20261212-v959-shopping-real-stock',
       './food-v544.js?v=20261212-v959-shopping-real-stock',
-      './food-nutrition-v711.js?v=20261211-v958-finance-payments','./food-extra-snacks-v828.js?v=20261209-v957-optional-stockup','./food-planned-extras-v880.js?v=890-safe-anchor'],
+      './food-nutrition-v711.js?v=20261212-v959-shopping-real-stock','./food-extra-snacks-v828.js?v=20261209-v957-optional-stockup','./food-planned-extras-v880.js?v=890-safe-anchor'],
     shopping:['./food-freshness-v913.js?v=20261212-v959-shopping-real-stock',
       './food-v544.js?v=20261212-v959-shopping-real-stock',
-      './food-nutrition-v711.js?v=20261211-v958-finance-payments','./shopping-v678.js?v=20261212-v959-shopping-real-stock'],
+      './food-nutrition-v711.js?v=20261212-v959-shopping-real-stock','./shopping-v678.js?v=20261212-v959-shopping-real-stock'],
     kistology:['./kistology-v603.js?v=609-current'],
     finance:['./finance-v552.js?v=552-finance','./finance-payment-parts-v958.js?v=958','./finance-forecast-v900.js?v=958-payment-parts','./finance-data-v553.js?v=958-payment-parts'],
     denkfabrik:['./denkfabrik-v752.js?v=760-clear-roles'],
