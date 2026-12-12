@@ -77,11 +77,12 @@ async function check(browser,label,width,height){
         static now(){return OriginalDate.parse(fixed);}
       };
       const fakeDb={
-        shopping_items:fixture.general,
+        shopping_items:[...fixture.general,{id:'deferred-real-test',label:'TEST Gewürz unbekannt',quantity:1,unit:'Packung',source:'manual',category:'Lebensmittel',status:'now',purchase_data:{}}],
         shopping_products:fixture.products,
         shopping_receipt_reviews:[],
         shopping_receipt_aliases:[],
         shopping_substitutions:[],
+        shopping_checkout_items:[],
         shopping_day_skips:[],
         shopping_optional_treat_decisions:[],
         shopping_checkouts:[],
@@ -114,10 +115,30 @@ async function check(browser,label,width,height){
           return {data:{dismissed:true},error:null};
         },
         from(table){
-          const result={data:fakeDb[table]||[],error:null};
-          let q;
+          let q,operation=null,patch=null,filters=[],single=false;
+          const execute=()=>{
+            const rows=fakeDb[table]||[];
+            if(operation==='upsert'){
+              if(table!=='shopping_substitutions')throw new Error('Unexpected upsert '+table);
+              let item=rows.find(x=>x.shopping_key===patch.shopping_key);
+              if(item)Object.assign(item,patch);else{item={id:'deferred-substitution',...patch};rows.push(item);}
+              return {data:single?item:[item],error:null};
+            }
+            if(operation==='update'||operation==='delete'){
+              if(!['shopping_items','shopping_substitutions'].includes(table))throw new Error('Unexpected mutation '+table);
+              const matching=rows.filter(x=>filters.every(([k,v])=>x[k]===v));
+              if(operation==='update')matching.forEach(x=>Object.assign(x,patch));
+              else fakeDb[table]=rows.filter(x=>!matching.includes(x));
+              return {data:matching,error:null};
+            }
+            return {data:rows,error:null};
+          };
           q=new Proxy({}, {get(_target,method){
-            if(method==='then')return (done,fail)=>Promise.resolve(result).then(done,fail);
+            if(method==='then')return (done,fail)=>Promise.resolve().then(execute).then(done,fail);
+            if(method==='upsert'||method==='update')return value=>{operation=method;patch=value;return q;};
+            if(method==='delete')return ()=>{operation=method;return q;};
+            if(method==='eq')return (k,v)=>{filters.push([k,v]);return q;};
+            if(method==='single')return ()=>{single=true;return q;};
             return ()=>q;
           }});
           return q;
@@ -190,6 +211,42 @@ async function check(browser,label,width,height){
       {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'open-discard'},
       {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'good'}
     ]);
+    // Three isolated user-test ingredients must run the same choice UI
+    // without modifying the fake database or actual cart.
+    const demo=root.locator('.is-article-test-v961');
+    await demo.locator('summary').click();
+    await demo.locator('[data-article-row="test-v961-bread"][data-article-choice="test-bread-a"]').click();
+    assert.match(await demo.innerText(),/TEST · gewählt: TEST Roggenvollkornbrot/);
+    await demo.locator('[data-article-row="test-v961-corn"][data-article-choice="known"]').click();
+    await page.locator('#shoppingArticlePickerV961 [data-article-pick="test-corn-b"]').click();
+    assert.match(await demo.innerText(),/TEST · gewählt: TEST Sonnenmais 300 g/);
+    await demo.locator('[data-article-row="test-v961-tofu"][data-article-choice="new"]').click();
+    assert.match(await demo.locator('[data-test-new-article-queue]').innerText(),/TEST · Tofu, Natur · Daten offen/);
+    assert.equal(await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_substitutions.length),0);
+    await demo.locator('[data-article-test-reset]').click();
+    assert.doesNotMatch(await demo.locator('[data-test-new-article-queue]').innerText(),/Tofu/);
+
+    // Actual handler against the mock database: no form opens, no product
+    // or quantity is invented, and cancelling from cart removes the queue.
+    const real=root.locator('[data-article-row="general:deferred-real-test"][data-article-choice="new"]');
+    await real.click();
+    const queue=root.locator('.is-new-article-queue-v961');
+    await queue.waitFor({state:'visible',timeout:15000});
+    assert.match(await queue.innerText(),/TEST Gewürz unbekannt/);
+    const saved=await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_substitutions[0]);
+    assert.equal(saved.replacement_product_id,null);assert.equal(saved.replacement_inventory_id,null);
+    assert.equal(saved.replacement_quantity,null);assert.equal(saved.purchase_data.new_article_pending,true);
+    assert.equal(await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_items.find(i=>i.id==='deferred-real-test').status),'cart');
+    await root.locator('[data-shopping-checkout]').click();
+    const purchase=page.locator('#shoppingCheckoutV645 [data-shopping-key="general:deferred-real-test"]');
+    await purchase.waitFor({state:'visible'});
+    assert.equal(await purchase.locator('[data-checkout-qty]').inputValue(),'');
+    assert.equal(await purchase.locator('[data-checkout-unit]').inputValue(),'');
+    assert.equal(await purchase.locator('[data-checkout-product]').inputValue(),'');
+    await page.locator('#shoppingCheckoutV645 [data-checkout-close]').click();
+    await root.locator('[data-shopping-cart="general:deferred-real-test"]').click();
+    await queue.waitFor({state:'hidden',timeout:15000});
+    assert.equal(await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_substitutions.length),0);
     // Later shopping dates are collapsed by default. Open the actual
     // date group as a user would, then verify its visible purchase amounts.
     const later=page.locator('#modShoppingV643 details.shopping-date-group-v678');
