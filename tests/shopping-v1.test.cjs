@@ -141,7 +141,7 @@ function decemberModules(){
     seasoningByTaste:f.seasoningByTaste,
     resolveIngredientStock:d=>resolver.resolve({item:{name:d.name,unit:d.unit},inventoryRows:d.inventoryRows,inventoryAliases:d.inventoryAliases})
   };
-  const sh=loadSource('shopping-v678.js','function productLabel(product)','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,shoppingPackSuggestion,stockReviewMarkup,state}',"function shoppingPackageSummary(){return ''; }",context);
+  const sh=loadSource('shopping-v678.js','  const api={','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,shoppingPackSuggestion,stockReviewMarkup,articleChoices,articleSelectionPayload,articleChoiceMarkup,newArticleQueueMarkup,articleTestMarkup,checkoutSnapshot,ARTICLE_TEST_ROWS_V961,isNewArticlePending,state}', '',context);
   return {resolver,f,sh};
 }
 function decemberFixtures(){
@@ -402,4 +402,54 @@ test('V960 a recorded good check does not override a real use-by date',()=>{
   lot.updated_at='2026-12-05T05:30:00+00:00';
   lot.batch_data={date_type:'use_by',shopping_review_v960:{status:'good',checked_on:'2026-12-05',checked_at:lot.updated_at}};
   assert.equal(f.deriveShopping(d).find(g=>g.label==='Weißkohl').missing,2024);
+});
+
+
+test('V961 concrete corn proposal and alternative preserve drained stock quantity and physical pack count',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture();
+  const gaps=f.deriveShopping(d);
+  connect(sh,d,gaps);
+  const corn=sh.buildRows().find(r=>/sonnenmais/i.test(r.label));
+  assert.ok(corn);
+  const choices=sh.articleChoices(corn);
+  assert.equal(choices[0].product.id,'corn-big');
+  const a=sh.articleSelectionPayload(corn,'corn-big');
+  assert.equal(a.productId,'corn-big');assert.equal(a.quantity,285);assert.equal(a.unit,'g');
+  assert.equal(a.purchaseData.outer_package_count,1);assert.equal(a.purchaseData.nominal_package_g,340);
+  const b=sh.articleSelectionPayload(corn,'corn-small');
+  assert.equal(b.quantity,470);assert.equal(b.purchaseData.outer_package_count,2);
+  assert.equal(b.purchaseData.nominal_package_g,300);
+  assert.match(sh.articleChoiceMarkup({...corn,section:'now'}),/Vorschlag übernehmen/);
+  assert.match(sh.articleChoiceMarkup({...corn,section:'now'}),/Anderen bekannten Artikel wählen/);
+  assert.match(sh.articleChoiceMarkup({...corn,section:'now'}),/Neuer Artikel/);
+  assert.equal(d.inventory.find(i=>i.id==='corn').quantity,0);
+});
+test('V961 new article has no invented product, inventory or actual quantity and enters the pending list',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture();
+  const gaps=f.deriveShopping(d);connect(sh,d,gaps);
+  const corn=sh.buildRows().find(r=>/sonnenmais/i.test(r.label));
+  const p=sh.articleSelectionPayload(corn,'new');
+  assert.equal(p.productId,null);assert.equal(p.inventoryId,null);assert.equal(p.quantity,null);assert.equal(p.unit,null);
+  assert.equal(p.purchaseData.new_article_pending,true);
+  sh.state.food.cartKeys=[corn.key];
+  sh.state.substitutions=[{id:'choice-test',shopping_key:corn.key,status:'cart',original_label:corn.label,original_quantity:285,original_unit:'g',replacement_label:p.label,replacement_quantity:p.quantity,replacement_unit:p.unit,replacement_product_id:p.productId,replacement_inventory_id:p.inventoryId,purchase_data:p.purchaseData}];
+  sh.buildRows();
+  const saved=sh.checkoutSnapshot().find(i=>i.key===corn.key);
+  assert.equal(saved.plannedQuantity,285);assert.equal(saved.productId,null);assert.equal(saved.inventoryId,null);
+  assert.equal(sh.isNewArticlePending(saved),true);
+  assert.match(sh.newArticleQueueMarkup(),/PRODUKTSTAMM ERWEITERN/);
+  sh.state.food.cartKeys=[];sh.state.substitutions=[];sh.buildRows();
+  assert.equal(sh.newArticleQueueMarkup(),'');
+  assert.equal(d.inventory.find(i=>i.id==='corn').quantity,0);
+});
+test('V961 isolated test ingredients are never part of real checkout rows',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture();
+  connect(sh,d,f.deriveShopping(d));sh.buildRows();
+  assert.equal(sh.ARTICLE_TEST_ROWS_V961.length,3);
+  assert.match(sh.articleTestMarkup(),/TESTBEREICH/);
+  assert.equal(sh.checkoutSnapshot().length,0);
+  const corn={...sh.ARTICLE_TEST_ROWS_V961[1],articleTest:true};
+  assert.equal(sh.articleSelectionPayload(corn,'test-corn-a').quantity,285);
+  assert.equal(sh.articleSelectionPayload(corn,'test-corn-b').quantity,470);
+  assert.equal(sh.articleSelectionPayload(corn,'new').quantity,null);
 });
