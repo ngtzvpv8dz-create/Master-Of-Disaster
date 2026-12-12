@@ -1016,3 +1016,14 @@
 .shopping-article-choice-v961 button:disabled{opacity:.55;cursor:default}
 .shopping-stock-review-actions-v960 button:active,
 .shopping-article-choice-v961 button:active{transform:scale(.97)}
+
+.shopping-item-v643 .shopping-proposal-label-v963{
+  flex:0 0 100%;
+  min-width:0;
+  color:#95a5b2;
+  font-size:.58rem;
+  font-weight:600;
+  line-height:1.35;
+  white-space:normal;
+  overflow-wrap:break-word;
+}
