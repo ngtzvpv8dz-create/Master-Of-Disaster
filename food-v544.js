@@ -3618,6 +3618,15 @@
     const count=measured.reduce((n,lot)=>n+shoppingWholeFruitLotCount(lot),0);
     return count>0&&grams<=Number(stock.quantity)+1e-8?{available:count,converted:true,unitMismatch:false}:direct;
   }
+  // A positive inspection records what the user saw TODAY on this exact
+  // lot. It never extends a manufacturer date or changes inventory quantities.
+  function shoppingLotReviewedToday(lot,day=todayIso()){
+    const mark=lot?.batch_data?.shopping_review_v960;
+    return mark?.status==='good'&&mark.checked_on===day
+      &&Boolean(lot.updated_at)&&Boolean(mark.checked_at)
+      &&Number.isFinite(Date.parse(lot.updated_at))
+      &&Date.parse(lot.updated_at)===Date.parse(mark.checked_at);
+  }
   function datedProduceShoppingLedger(data,stockInfo,need,reservedLots=null){
     const policy=window.ModFoodFreshnessV913;
     if(!policy||!Array.isArray(data.lots))return null;
@@ -3653,7 +3662,7 @@
           :q((Number(lot.unopened_packages)||0)*(Number(lot.package_quantity)||0),lot.package_unit)+q(lot.opened_remaining_quantity,lot.opened_remaining_unit);
         recorded+=amount;
         const reserved=Number(reservedLots?.get(String(lot.id)))||0;
-        if(amount>reserved)entries.push({id:String(lot.id),bought,end:shoppingDateValue(end),hardEnd,available:amount-reserved});
+        if(amount>reserved)entries.push({id:String(lot.id),bought,end:shoppingDateValue(end),hardEnd,available:amount-reserved,reviewedToday:shoppingLotReviewedToday(lot)});
       }
       // A genuine booked quantity without a complete lot/date can only be
       // reserved for checking, never passed off as a verified fresh lot.
@@ -3681,7 +3690,7 @@
         const take=Math.min(missing,lot.available);
         if(take<=0)continue;
         lot.available-=take;missing-=take;supplied+=take;
-        if(!lot.bought||!lot.end||use.date>lot.end)
+        if(!lot.reviewedToday&&(!lot.bought||!lot.end||use.date>lot.end))
           reviewUses.push({date:use.date,quantity:take,lotId:lot.id,plannedUntil:lot.end});
       }
       if(missing>1e-8){if(!shortageDate)shortageDate=use.date;missingUses.push({...use,quantity:missing});}
@@ -3809,6 +3818,25 @@
     }
     const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),conditionalExisting:true,resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
     const projectedCoverage=new Map((projection?.coverage||[]).filter(row=>row.ingredientId).map(row=>[String(row.ingredientId),row]));
+    const reviewedLotIds=new Set((data.lots||[]).filter(lot=>shoppingLotReviewedToday(lot)).map(lot=>String(lot.id)));
+    const conditionalLots=new Map();
+    for(const allocation of projection?.allocations||[]){
+      if(!allocation.requiresReview||!allocation.ingredientId)continue;
+      const key=String(allocation.ingredientId);
+      const group=conditionalLots.get(key)||[];
+      group.push(allocation);conditionalLots.set(key,group);
+    }
+    const projectedReviewUses=row=>{
+      if(!(Number(row.reviewQuantity)>0))return [];
+      const allocations=conditionalLots.get(String(row.ingredientId))||[];
+      const pending=allocations.filter(part=>!reviewedLotIds.has(String(part.lotId)));
+      if(allocations.length&&!pending.length)return [];
+      if(!pending.length)return [{date:row.date,quantity:row.reviewQuantity}];
+      // Convert the total conditional recipe quantity proportionally from
+      // the actual lot allocation, without changing its unit or stock.
+      const total=allocations.reduce((n,part)=>n+(Number(part.quantity)||0),0);
+      return pending.map(part=>({date:row.date,quantity:total>0?row.reviewQuantity*Number(part.quantity)/total:row.reviewQuantity,lotId:part.lotId}));
+    };
 
     const shortageDateFor=(need,available)=>{
       let remaining=Math.max(0,available||0);
@@ -3994,7 +4022,7 @@
       [...windows.values()].sort((a,b)=>a.buyFrom.localeCompare(b.buyFrom)).forEach(window=>{
         const projectedBeforeWindow=datedLedger?datedLedger.reduce((sum,lot)=>sum+lot.available,0):null;
         const plannedCoverage=covered?window.uses.map(use=>projectedCoverage.get(String(use.ingredientId))):null;
-        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,reviewUses:plannedCoverage.filter(row=>Number(row.reviewQuantity)>0).map(row=>({date:row.date,quantity:row.reviewQuantity})),missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
+        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,reviewUses:plannedCoverage.flatMap(projectedReviewUses),missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
         let reservedShortageDate=null;
         const missingUses=dated?.missingUses||[];
         let available=dated?dated.supplied:0;
@@ -4011,7 +4039,9 @@
         if(dated?.reviewUses?.length){
           const reviewQuantity=dated.reviewUses.reduce((n,x)=>n+x.quantity,0);
           const dates=[...new Set(dated.reviewUses.map(x=>x.date))].sort();
-          stockReviews.push({label:need.label,currentStock:physicalStockLabel,quantity:reviewQuantity,unit:need.unit,date:dates[0],dates,
+          const lotIds=[...new Set(dated.reviewUses.map(use=>String(use.lotId||'')).filter(id=>(data.lots||[]).some(lot=>String(lot.id)===id)))];
+          const unresolvedReview=dated.reviewUses.some(use=>!lotIds.includes(String(use.lotId||'')));
+          stockReviews.push({label:need.label,currentStock:physicalStockLabel,quantity:reviewQuantity,unit:need.unit,date:dates[0],dates,lotIds,unresolvedReview,
             message:'Frischefenster/MHD überschritten oder Chargendatum unbekannt. '+fmtQty(reviewQuantity,need.unit)+' aus vorhandenem Bestand unter Vorbehalt eingeplant. Zustand vor Verwendung prüfen; erst bei Nichteignung Bestand korrigieren und nachkaufen.'});
         }
         if(missing<=1e-8)return;
@@ -6509,10 +6539,48 @@
       manualFood:manualFood.map(item=>({...item})),
       cartKeys:[...cartKeys],
       inventory:(data.inventory||[]).map(item=>({...item})),
-      inventoryLots:(data.lots||[]).map(lot=>({id:lot.id,inventory_id:lot.inventory_id,batch_data:lot.batch_data||{},package_quantity:lot.package_quantity,package_unit:lot.package_unit,opened_remaining_quantity:lot.opened_remaining_quantity,unopened_packages:lot.unopened_packages,best_before_date:lot.best_before_date,purchased_on:lot.purchased_on,storage_location:lot.storage_location})),
+      inventoryLots:(data.lots||[]).map(lot=>({id:lot.id,inventory_id:lot.inventory_id,updated_at:lot.updated_at,opened_remaining_unit:lot.opened_remaining_unit,batch_data:lot.batch_data||{},package_quantity:lot.package_quantity,package_unit:lot.package_unit,opened_remaining_quantity:lot.opened_remaining_quantity,unopened_packages:lot.unopened_packages,best_before_date:lot.best_before_date,purchased_on:lot.purchased_on,storage_location:lot.storage_location})),
       inventoryAliases:(data.aliases||[]).map(item=>({...item})),
       overdueMeals
     };
+  }
+
+  async function reviewShoppingStockLot(lotId,expectedUpdatedAt,action,remaining=null){
+    requireFreshLotStock();
+    const lot=editableLot(lotId);
+    if(!lot||String(lot.updated_at)!==String(expectedUpdatedAt))throw new Error('Charge wurde inzwischen verändert. Bitte Einkauf neu laden.');
+    if(!['good','discard'].includes(action))throw new Error('Ungültige Prüfaktion.');
+    const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
+    const result=await withTimeout(supabase.rpc('review_food_stock_lot_v960',{
+      p_lot_id:lot.id,p_expected_updated_at:lot.updated_at,p_action:action,p_remaining_g:remaining
+    }),'Vorratsprüfung speichern',18000);
+    if(result?.error)throw result.error;
+    await mutate(()=>result.data);
+    return result.data;
+  }
+
+  function openShoppingReviewDiscard(lotId,expectedUpdatedAt){
+    requireFreshLotStock();
+    const lot=editableLot(lotId);
+    const item=(state?.inventory||[]).find(row=>String(row.id)===String(lot?.inventory_id));
+    if(!item||!lot||String(lot.updated_at)!==String(expectedUpdatedAt))throw new Error('Charge wurde inzwischen verändert. Bitte Einkauf neu laden.');
+    const quantity=lotQuantityForInventory(lot,item);
+    if(!(quantity>0))throw new Error('Chargenmenge nicht eindeutig. Bitte im Vorrat abgleichen.');
+    const partial=item.unit==='g'&&lot.package_unit==='g'&&String(lot.opened_remaining_unit||'g')==='g'
+      &&(Number(lot.unopened_packages||0)+(Number(lot.opened_remaining_quantity)>0?1:0))===1;
+    const modal=addModal('Hat ein Eigenleben entwickelt 🦠',
+      '<form><p class="food-modal-copy-v544"><strong>'+esc(item.name)+'</strong><br>'+esc(fmtQty(quantity,item.unit))+
+      ' · Kauf '+esc(lot.purchased_on?fmtDate(lot.purchased_on):'unbekannt')+
+      '<br>Nur diese Charge korrigieren. Nicht als gegessen buchen. Der Einkauf wird neu berechnet.</p>'+
+      (partial?'<label>Geeigneter Rest in g (0 = alles verdorben)<input name="remaining" type="number" min="0" max="'+esc(quantity)+'" step="any" value="0" required></label><p class="food-modal-copy-v544">Nur bei sicher geeignetem Rest eine Teilmenge behalten. Bei Schimmel oder ungeeigneter Ware alles Betroffene entsorgen.</p>':'<p class="food-modal-copy-v544">Die gesamte angezeigte Charge wird aus dem Vorrat entfernt. Für einzelne betroffene Stücke bitte den Vorrat separat abgleichen.</p>')+
+      '<button class="food-action-v544 food-lot-discard-confirm-v848" type="submit">Verderb bestätigen</button></form>',
+      async form=>{
+        const remaining=partial?Number(form.get('remaining')):0;
+        if(!Number.isFinite(remaining)||remaining<0||remaining>=quantity)throw new Error('Bitte die tatsächlich noch geeignete Restmenge unter dem bisherigen Bestand eingeben.');
+        return reviewShoppingStockLot(lot.id,expectedUpdatedAt,'discard',remaining);
+      });
+    if(modal&&document.body.classList.contains('mod-shopping-v643'))document.body.appendChild(modal);
+    return modal||null;
   }
 
   function openShoppingStockModal(details={}){
@@ -6557,6 +6625,8 @@
     seasoningByTaste,
     toggleShoppingCart,
     openShoppingStockModal,
+    reviewShoppingStockLot,
+    openShoppingReviewDiscard,
     checkShopping
   };
   window.__modFoodV544=api;
