@@ -354,3 +354,52 @@ test('actual corn package suggestion covers 285 g drained, not 300 g nominal',()
   sh.state.products=d.products.filter(p=>p.id==='corn-small');
   assert.match(sh.shoppingPackSuggestion(corn),/2 × 300 g.*235 g Abtropfgewicht/);
 });
+
+
+test('V960 review buttons are lot-specific, and checking good leaves physical demand unchanged',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture(),reviews=[];
+  d.lots.forEach(l=>{l.updated_at='2026-12-05T05:30:00+00:00'});
+  const before=f.deriveShopping(d,reviews);
+  assert.ok(reviews.some(r=>r.lotIds.includes('cabbage-lot')));
+  connect(sh,d,before);sh.state.food.inventoryLots=d.lots;sh.state.food.stockReviews=reviews;
+  const markup=sh.stockReviewMarkup();
+  assert.match(markup,/data-stock-review-lot="cabbage-lot"[^>]+data-stock-review-action="good"/);
+  assert.match(markup,/data-stock-review-lot="tomato-lot"[^>]+data-stock-review-action="discard"/);
+  assert.match(markup,/Noch gut/);
+  assert.match(markup,/Hat ein Eigenleben entwickelt/);
+  assert.doesNotMatch(markup,/data-shopping-cart/);
+  const lot=d.lots.find(l=>l.id==='cabbage-lot');
+  lot.batch_data={shopping_review_v960:{status:'good',checked_on:'2026-12-05',checked_at:lot.updated_at}};
+  const afterReviews=[];
+  assert.deepEqual(f.deriveShopping(d,afterReviews),before);
+  assert.ok(!afterReviews.some(r=>r.label==='Weißkohl'));
+  assert.ok(afterReviews.some(r=>/tomat/i.test(r.label)));
+  assert.equal(d.inventory.find(i=>i.id==='cabbage').quantity,2024);
+  lot.updated_at='2026-12-05T06:00:00+00:00';
+  const changed=[];f.deriveShopping(d,changed);
+  assert.ok(changed.some(r=>r.label==='Weißkohl'),'stock version change invalidates check');
+  lot.updated_at=lot.batch_data.shopping_review_v960.checked_at;
+  lot.batch_data.shopping_review_v960.checked_on='2026-12-04';
+  const expired=[];f.deriveShopping(d,expired);
+  assert.ok(expired.some(r=>r.label==='Weißkohl'),'yesterday is not today');
+});
+test('V960 confirmed spoiled lot recomputes only the uncovered purchase requirement',()=>{
+  const {f}=decemberModules(),d=reviewFixture();
+  const lot=d.lots.find(l=>l.id==='tomato-lot');
+  lot.opened_remaining_quantity=199;
+  d.inventory.find(i=>i.id==='tomato').quantity=199;
+  const g=f.deriveShopping(d).filter(g=>/tomaten/i.test(g.label));
+  assert.equal(g.reduce((n,x)=>n+x.missing,0),250);
+  assert.ok(g.every(x=>x.currentAvailable===199));
+  lot.opened_remaining_quantity=0;
+  d.inventory.find(i=>i.id==='tomato').quantity=0;
+  assert.equal(f.deriveShopping(d).filter(g=>/tomaten/i.test(g.label)).reduce((n,x)=>n+x.missing,0),449);
+});
+test('V960 a recorded good check does not override a real use-by date',()=>{
+  const {f}=decemberModules(),d=reviewFixture();
+  const lot=d.lots.find(l=>l.id==='cabbage-lot');
+  lot.best_before_date='2026-12-04';
+  lot.updated_at='2026-12-05T05:30:00+00:00';
+  lot.batch_data={date_type:'use_by',shopping_review_v960:{status:'good',checked_on:'2026-12-05',checked_at:lot.updated_at}};
+  assert.equal(f.deriveShopping(d).find(g=>g.label==='Weißkohl').missing,2024);
+});
