@@ -6568,16 +6568,29 @@
     if(!(quantity>0))throw new Error('Chargenmenge nicht eindeutig. Bitte im Vorrat abgleichen.');
     const partial=item.unit==='g'&&lot.package_unit==='g'&&String(lot.opened_remaining_unit||'g')==='g'
       &&(Number(lot.unopened_packages||0)+(Number(lot.opened_remaining_quantity)>0?1:0))===1;
-    const modal=addModal('Hat ein Eigenleben entwickelt 🦠',
+    return shoppingReviewDiscardDialog({item,lot,quantity,partial,onSaved,save:remaining=>reviewShoppingStockLot(lot.id,expectedUpdatedAt,'discard',remaining)});
+  }
+
+  // Shared dialog: the simulation cannot access the real stock mutation path.
+  function openShoppingReviewTestDiscard(quantity,onTestSaved){
+    if(!Number.isFinite(quantity)||quantity<=0||typeof onTestSaved!=='function')throw new Error('Testcharge nicht verfügbar.');
+    return shoppingReviewDiscardDialog({
+      item:{name:'TEST · Testgemüse',unit:'g'},lot:{purchased_on:null},
+      quantity,partial:true,simulation:true,save:async remaining=>onTestSaved(remaining)
+    });
+  }
+
+  function shoppingReviewDiscardDialog({item,lot,quantity,partial,onSaved,save,simulation=false}){
+    const modal=addModal((simulation?'TEST · ':'')+'Hat ein Eigenleben entwickelt 🦠',
       '<form><p class="food-modal-copy-v544"><strong>'+esc(item.name)+'</strong><br>'+esc(fmtQty(quantity,item.unit))+
       ' · Kauf '+esc(lot.purchased_on?fmtDate(lot.purchased_on):'unbekannt')+
-      '<br>Nur diese Charge korrigieren. Nicht als gegessen buchen. Der Einkauf wird neu berechnet.</p>'+
+      '<br>'+ (simulation?'Nur Testsimulation. Kein echter Vorrat, kein Kauf und keine Kalorienbuchung.':'Nur diese Charge korrigieren. Nicht als gegessen buchen. Der Einkauf wird neu berechnet.')+'</p>'+
       (partial?'<label>Geeigneter Rest in g (0 = alles verdorben)<input name="remaining" type="number" min="0" max="'+esc(quantity)+'" step="any" value="0" required></label><p class="food-modal-copy-v544">Nur bei sicher geeignetem Rest eine Teilmenge behalten. Bei Schimmel oder ungeeigneter Ware alles Betroffene entsorgen.</p>':'<p class="food-modal-copy-v544">Die gesamte angezeigte Charge wird aus dem Vorrat entfernt. Für einzelne betroffene Stücke bitte den Vorrat separat abgleichen.</p>')+
       '<button class="food-action-v544 food-lot-discard-confirm-v848" type="submit">Verderb bestätigen</button></form>',
       async form=>{
         const remaining=partial?Number(form.get('remaining')):0;
         if(!Number.isFinite(remaining)||remaining<0||remaining>=quantity)throw new Error('Bitte die tatsächlich noch geeignete Restmenge unter dem bisherigen Bestand eingeben.');
-        const result=await reviewShoppingStockLot(lot.id,expectedUpdatedAt,'discard',remaining);
+        const result=await save(remaining);
         // Only a committed change refreshes Shopping, not cancelling a modal.
         try{await onSaved?.();}catch(error){console.error('Einkauf nach Verderbbuchung aktualisieren:',error);alert('Verderb gespeichert. Bitte Einkauf neu laden.');}
         return result;
@@ -6630,6 +6643,7 @@
     openShoppingStockModal,
     reviewShoppingStockLot,
     openShoppingReviewDiscard,
+    openShoppingReviewTestDiscard,
     checkShopping
   };
   window.__modFoodV544=api;
