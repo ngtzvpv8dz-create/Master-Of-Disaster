@@ -1319,17 +1319,30 @@
 
   // A review is not a purchase, cart entry or stock mutation. It remains
   // separate from receipt review and from the calculated shopping deficit.
-  function stockReviewMarkup(){
-    const items=state.food?.stockReviews||[];
+  const STOCK_REVIEW_TEST_ID_V962='test-v962-stock-review';
+  let stockReviewTestV962={quantity:300,status:'unchecked',version:1};
+  function stockReviewTestMarkup(){
+    const t=stockReviewTestV962;
+    const testData={
+      stockReviews:t.status==='unchecked'?[{label:'TEST · Testgemüse',currentStock:fmtQty(t.quantity,'g'),lotIds:[STOCK_REVIEW_TEST_ID_V962],message:'Fiktive Charge · Frischefenster überschritten · nur Simulation'}]:[],
+      inventoryLots:[{id:STOCK_REVIEW_TEST_ID_V962,inventory_id:STOCK_REVIEW_TEST_ID_V962,updated_at:String(t.version),unopened_packages:0,opened_remaining_quantity:t.quantity,opened_remaining_unit:'g',package_unit:'g'}],
+      inventory:[{id:STOCK_REVIEW_TEST_ID_V962,name:'TEST · Testgemüse',unit:'g'}]
+    };
+    return '<section class="shopping-section-v643 is-stock-review-test-v962"><header><div><span>TEST · VORRAT PRÜFEN</span><small>Fiktiver Vorrat · keine echten Buchungen</small></div><strong>1</strong></header>'
+      +(t.status==='unchecked'?stockReviewMarkup(testData,true):'<div class="shopping-list-v643"><article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · Testgemüse</strong><b>'+esc(t.status==='good'?'Noch gut bestätigt':'Verderb bestätigt')+'</b></div><div class="shopping-item-meta-v643"><span>Testbestand: '+esc(fmtQty(t.quantity,'g'))+'</span><span>Simulierter Einkaufsbedarf: '+esc(fmtQty(300-t.quantity,'g'))+'</span><span>Nur Test · echter Bestand unverändert.</span></div></article></div>')
+      +'<button type="button" class="shopping-add-entry-v683" data-stock-review-test-reset>Test zurücksetzen (300 g)</button></section>';
+  }
+  function stockReviewMarkup(data=state.food,test=false){
+    const items=data?.stockReviews||[];
     if(!items.length)return '';
     const rendered=new Set();
     const cards=[];
     for(const item of items){
-      const lots=(item.lotIds||[]).map(id=>(state.food?.inventoryLots||[]).find(lot=>String(lot.id)===String(id))).filter(Boolean);
+      const lots=(item.lotIds||[]).map(id=>(data?.inventoryLots||[]).find(lot=>String(lot.id)===String(id))).filter(Boolean);
       for(const lot of lots){
         if(rendered.has(String(lot.id)))continue;
         rendered.add(String(lot.id));
-        const stock=(state.food?.inventory||[]).find(row=>String(row.id)===String(lot.inventory_id));
+        const stock=(data?.inventory||[]).find(row=>String(row.id)===String(lot.inventory_id));
         const qty=Number(lot.unopened_packages||0)*Number(lot.package_quantity||0);
         const opened=Number(lot.opened_remaining_quantity||0);
         const amount=[qty>0?fmtQty(qty,lot.package_unit):'',opened>0?fmtQty(opened,lot.opened_remaining_unit||lot.package_unit):''].filter(Boolean).join(' + ');
@@ -1341,6 +1354,7 @@
         cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
       }
     }
+    if(test)return '<div class="shopping-list-v643">'+cards.join('')+'</div>';
     return '<section class="shopping-section-v643 is-stock-review"><header><div><span>VORHANDENEN VORRAT PRÜFEN</span><small>Kein automatischer Nachkauf · tatsächlicher Bestand bleibt erhalten</small></div><strong>'+cards.length+'</strong></header><div class="shopping-list-v643">'+cards.join('')+'</div></section>';
   }
   function sectionMarkup(id,title,subtitle,rows,footerAction=''){
@@ -1904,6 +1918,7 @@
       +overdueFoodWarningMarkup()
       +'<div class="shopping-sections-v643">'
       +stockReviewMarkup()
+      +stockReviewTestMarkup()
       +sectionMarkup('now','PHASE 1 · EINKAUFEN','jetzt relevant',regularNow,addEntryActionMarkup())
       +sectionMarkup('stockup','ZUSÄTZLICHE VORRATSKÄUFE · OPTIONAL','Nicht bis zum nächsten Einkauf benötigt · freiwillig vorziehen',stockup)
        +optionalTreatMarkup()
@@ -3241,6 +3256,19 @@
       const siblings=[...root.querySelectorAll('[data-stock-review-action]')].filter(b=>b.dataset.stockReviewLot===lot);
       siblings.forEach(b=>b.disabled=true);
       try{
+        if(lot===STOCK_REVIEW_TEST_ID_V962){
+          if(String(stockReviewTestV962.version)!==version||stockReviewTestV962.status!=='unchecked')throw new Error('Testcharge verändert. Bitte erneut prüfen.');
+          if(action==='good'){stockReviewTestV962={...stockReviewTestV962,status:'good',version:stockReviewTestV962.version+1};render();}
+          else if(action==='discard'){
+            if(!api?.openShoppingReviewTestDiscard)throw new Error('Testdialog nicht verfügbar. App neu öffnen.');
+            api.openShoppingReviewTestDiscard(stockReviewTestV962.quantity,remaining=>{
+              if(String(stockReviewTestV962.version)!==version||stockReviewTestV962.status!=='unchecked')throw new Error('Testcharge verändert. Bitte Test neu starten.');
+              stockReviewTestV962={quantity:remaining,status:'discard',version:stockReviewTestV962.version+1};render();
+              return true;
+            });
+          }
+          return;
+        }
         if(action==='good'){
           if(!api?.reviewShoppingStockLot)throw new Error('Vorratsprüfung nicht verfügbar. Bitte App aktualisieren.');
           await api.reviewShoppingStockLot(lot,version,'good');
@@ -3253,6 +3281,7 @@
       finally{siblings.forEach(b=>b.disabled=false);}
       });
     });
+    root.querySelector('[data-stock-review-test-reset]')?.addEventListener('click',()=>{stockReviewTestV962={quantity:300,status:'unchecked',version:stockReviewTestV962.version+1};render();});
     root.querySelectorAll('[data-treat-add],[data-treat-dismiss]').forEach(button=>button.addEventListener('click',async()=>{
       const add=button.hasAttribute('data-treat-add');
       const key=button.dataset.treatAdd||button.dataset.treatDismiss;
