@@ -1214,9 +1214,26 @@
   function stockReviewMarkup(){
     const items=state.food?.stockReviews||[];
     if(!items.length)return '';
-    return '<section class="shopping-section-v643 is-stock-review"><header><div><span>VORHANDENEN VORRAT PRÜFEN</span><small>Kein automatischer Nachkauf · tatsächlicher Bestand bleibt erhalten</small></div><strong>'+items.length+'</strong></header><div class="shopping-list-v643">'
-      +items.map(item=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div></article>').join('')
-      +'</div></section>';
+    const rendered=new Set();
+    const cards=[];
+    for(const item of items){
+      const lots=(item.lotIds||[]).map(id=>(state.food?.inventoryLots||[]).find(lot=>String(lot.id)===String(id))).filter(Boolean);
+      for(const lot of lots){
+        if(rendered.has(String(lot.id)))continue;
+        rendered.add(String(lot.id));
+        const stock=(state.food?.inventory||[]).find(row=>String(row.id)===String(lot.inventory_id));
+        const qty=Number(lot.unopened_packages||0)*Number(lot.package_quantity||0);
+        const opened=Number(lot.opened_remaining_quantity||0);
+        const amount=[qty>0?fmtQty(qty,lot.package_unit):'',opened>0?fmtQty(opened,lot.opened_remaining_unit||lot.package_unit):''].filter(Boolean).join(' + ');
+        const disabled=!(lot.updated_at&&stock&&amount)?' disabled':'';
+        const attrs=' data-stock-review-lot="'+esc(lot.id)+'" data-stock-review-version="'+esc(lot.updated_at||'')+'"';
+        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px"><button type="button" class="shopping-add-entry-v683"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-add-entry-v683"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
+      }
+      if(!lots.length||item.unresolvedReview){
+        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
+      }
+    }
+    return '<section class="shopping-section-v643 is-stock-review"><header><div><span>VORHANDENEN VORRAT PRÜFEN</span><small>Kein automatischer Nachkauf · tatsächlicher Bestand bleibt erhalten</small></div><strong>'+cards.length+'</strong></header><div class="shopping-list-v643">'+cards.join('')+'</div></section>';
   }
   function sectionMarkup(id,title,subtitle,rows,footerAction=''){
     return '<section class="shopping-section-v643 is-'+id+'">'
@@ -3071,6 +3088,25 @@
     await reload({refreshFood:false});
   }
   function bind(root){
+    root.querySelectorAll('[data-stock-review-action]').forEach(button=>button.addEventListener('click',async()=>{
+      const api=window.__modFoodV544;
+      const lot=button.dataset.stockReviewLot,version=button.dataset.stockReviewVersion;
+      if(!lot||!version)return;
+      const siblings=[...root.querySelectorAll('[data-stock-review-action]')].filter(b=>b.dataset.stockReviewLot===lot);
+      siblings.forEach(b=>b.disabled=true);
+      try{
+        if(button.dataset.stockReviewAction==='good'){
+          if(!api?.reviewShoppingStockLot)throw new Error('Vorratsprüfung nicht verfügbar. Bitte App aktualisieren.');
+          await api.reviewShoppingStockLot(lot,version,'good');
+          await reload();
+        }else{
+          if(!api?.openShoppingReviewDiscard)throw new Error('Vorratsprüfung nicht verfügbar. Bitte App aktualisieren.');
+          const modal=api.openShoppingReviewDiscard(lot,version);
+          refreshAfterFoodModal(modal);
+        }
+      }catch(error){alert(error?.message||'Prüfung konnte nicht gespeichert werden.');}
+      finally{siblings.forEach(b=>b.disabled=false);}
+    }));
     root.querySelectorAll('[data-treat-add],[data-treat-dismiss]').forEach(button=>button.addEventListener('click',async()=>{
       const add=button.hasAttribute('data-treat-add');
       const key=button.dataset.treatAdd||button.dataset.treatDismiss;
