@@ -485,6 +485,7 @@
       for(const product of (state.products||[]).filter(p=>p.active!==false&&String(p.inventory_id||'')===String(stock.id))){
         let perPack=0;
         let displayUnit=unit;
+        let nominalPack=null,drainedPack=null;
         if(String(product.package_unit||'').trim().toLocaleLowerCase('de-DE')===unit.toLocaleLowerCase('de-DE'))
           perPack=Number(product.package_quantity)||0;
         else if(unit==='Stück'||unit==='Scheiben'||unit==='Scheibe'){
@@ -494,23 +495,32 @@
         else if(unit==='g'&&/^(?:lauch|frühlings)zwiebeln?$/i.test(String(item.label||''))&&product.package_unit==='Bund'){
           return 'Packungsvorschlag: 1 Bund (tatsächliches Gewicht prüfen)';
         }
+        const drained=Number(product.product_data?.drained_weight_g);
+        if(unit==='g'&&String(product.package_unit||'')==='g'&&Number.isFinite(drained)&&drained>0&&drained<=perPack){
+          nominalPack=perPack;drainedPack=drained;perPack=drained;
+        }
         if(!Number.isFinite(perPack)||perPack<=0)continue;
-        matches.push({product,perPack,displayUnit,stockAmount:Number(stock.quantity)||0});
+        const count=Math.max(1,Math.ceil(missing/perPack-1e-8));
+        matches.push({product,perPack,displayUnit,nominalPack,drainedPack,count,surplus:Math.max(0,count*perPack-missing),stockAmount:Number(stock.quantity)||0});
       }
     }
     if(!matches.length)return '';
+    // Rank the usable amount, not nominal fill weight. Minimize excess,
+    // then the number of whole packs. Existing stock is only a tie-breaker.
     matches.sort((a,b)=>
+      a.surplus-b.surplus||a.count-b.count||
       (b.stockAmount>0?1:0)-(a.stockAmount>0?1:0)||
       a.perPack-b.perPack||
       String(a.product.product_name||'').localeCompare(String(b.product.product_name||''),'de'));
     const pick=matches[0];
-    const count=Math.max(1,Math.ceil(missing/pick.perPack-1e-8));
+    const count=pick.count;
     const format=n=>Number.isInteger(n)?String(n):String(n).replace('.',',');
     const description=String(pick.product.product_name||item.label||'').trim();
     const flavor=String(pick.product.variant||'').trim();
     const detail=flavor&&flavor.length<45?' · '+flavor:'';
-    return 'Packungsvorschlag: '+count+' × '+format(pick.perPack)+' '+pick.displayUnit
-      +(description?' ('+description+detail+')':'');
+    const drainedDetail=pick.drainedPack&&!/abtropfgewicht/i.test(detail)?' · '+format(pick.drainedPack)+' g Abtropfgewicht je Packung':'';
+    return 'Packungsvorschlag: '+count+' × '+format(pick.nominalPack??pick.perPack)+' '+pick.displayUnit
+      +(description?' ('+description+detail+drainedDetail+')':'');
   }
 
   function skyrPackPurchasePlan(item){
@@ -554,10 +564,11 @@
         .sort()[0]||item.shortageDate||null;
       const currentAvailable=Math.max(0,Number(item.currentAvailable??item.available)||0);
       const windowAvailable=Math.max(0,Number(item.available)||0);
-      const preWindowPlanned=Math.max(0,currentAvailable-windowAvailable);
-      const reservedNote=currentAvailable>windowAvailable+.0001
-        ?' · davor bereits '+fmtQty(preWindowPlanned,item.unit)+' eingeplant · danach '+fmtQty(windowAvailable,item.unit)+' für diesen Einkaufsblock übrig'
-        :'';
+      const projected=item.projectedBeforeWindow;
+      const projectionText=projected!==null&&projected!==undefined&&Math.abs(Number(projected)-currentAvailable)>.0001
+        ?'Voraussichtlich vor diesem Einkaufsblock: '+fmtQty(projected,item.unit)
+        :currentAvailable>windowAvailable+.0001?'Rechnerisch für diesen Einkaufsblock verfügbar: '+fmtQty(windowAvailable,item.unit):'';
+      const reservedNote=projectionText;
       const packSuggestion=shoppingPackSuggestion(item);
       const tomatoStockDetail=shoppingFamilyLabel(item.label)==='Tomaten (frisch)'
         ?inventory.filter(stock=>shoppingNormalize(stock.family_name)==='tomaten'
@@ -571,7 +582,8 @@
         section:inCart?'cart':(delayed?'later':'now'),inCart,
         primary:(item.stockUnverified?'Bestand prüfen · ggf. kaufen ':'Kaufen ')
           +fmtQty(buyQuantity,buyUnit)+(skyrPack?' ('+skyrPack.packs+' Becher)':''),
-        currentStock:item.presenceOnly?(item.stockUnverified?'Bestand prüfen':'Nicht im Vorrat nachgewiesen'):'Aktuell im Vorrat '+fmtQty(currentAvailable,item.unit),
+        currentStock:item.presenceOnly?(item.stockUnverified?'Bestand prüfen':'Nicht im Vorrat nachgewiesen'):'Aktuell im Vorrat '+(item.currentStockLabel||fmtQty(currentAvailable,item.unit)),
+        projectionText,
         nextUseDate:firstUpcomingUse,nextUseQuantity:(item.uses||[]).filter(use=>use.date===firstUpcomingUse).reduce((sum,use)=>sum+(Number(use.quantity)||0),0),nextUseUnit:item.unit,packHint:packSuggestion,presenceOnly:item.presenceOnly===true,
         secondary:(usePlan?'Rezeptbedarf:\n'+usePlan.replace(/ · /g,'\n'):'Planbedarf: '+fmtQty(item.required,item.unit))
           +(tomatoStockDetail?'\nVorhandene Tomatensorten:\n'+tomatoStockDetail:'')
@@ -608,7 +620,10 @@
       // A seasoning pack is a presence request, not a conversion from grams to packs.
       if(!inCart&&(!unit||/^(?:packung|glas|dose|päckchen)$/i.test(unit))&&(required===null||required<=1)
         &&window.__modFoodV544?.seasoningByTaste?.({name:item.label,unit:'nach Belieben',quantity:null})
-        &&ingredientStockInfo(item.label,'',inventory,inventoryByName).available>0)return;
+        ){
+        const info=ingredientStockInfo(item.label,'',inventory,inventoryByName);
+        if((window.__modFoodStockResolverV746?.presenceStatus?.(info)||(info.available>0?'present':'missing'))==='present')return;
+      }
 
       if(required!==null&&required>0&&unit){
         const info=ingredientStockInfo(item.label,unit,inventory,inventoryByName);
@@ -1077,6 +1092,7 @@
     const when=row.nextUseDate||(!row.general&&row.neededDate)||null;
     if(when)lines.push('Nächster Bedarf: '+fmtDate(when)+(Number(row.nextUseQuantity)>0?' · '+fmtQty(row.nextUseQuantity,row.nextUseUnit):''));
     if(row.presenceOnly)lines.push('Gewürz nach Belieben · Packungsgröße beim Kauf prüfen');
+    if(row.projectionText)lines.push(row.projectionText);
     if(row.section==='later'&&row.buyFrom)lines.push('Einkauf ab '+fmtDate(row.buyFrom));
     if(row.general?.purchase_data?.measure_each_piece_gross_g===true){
       const count=Number(row.general.quantity)||0;
@@ -1730,6 +1746,15 @@
     return result.data;
   }
 
+  // A review is not a purchase, cart entry or stock mutation. It remains
+  // separate from receipt review and from the calculated shopping deficit.
+  function stockReviewMarkup(){
+    const items=state.food?.stockReviews||[];
+    if(!items.length)return '';
+    return '<section class="shopping-section-v643 is-stock-review"><header><div><span>VORHANDENEN VORRAT PRÜFEN</span><small>Kein automatischer Nachkauf · tatsächlicher Bestand bleibt erhalten</small></div><strong>'+items.length+'</strong></header><div class="shopping-list-v643">'
+      +items.map(item=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div></article>').join('')
+      +'</div></section>';
+  }
   function shell(){
     const rows=buildRows();
     const now=rows.filter(row=>row.section==='now');
@@ -1750,6 +1775,7 @@
       +warning
       +overdueFoodWarningMarkup()
       +'<div class="shopping-sections-v643">'
+      +stockReviewMarkup()
       +sectionMarkup('now','PHASE 1 · EINKAUFEN','jetzt relevant',regularNow,addEntryActionMarkup())
       +sectionMarkup('stockup','ZUSÄTZLICHE VORRATSKÄUFE · OPTIONAL','Nicht bis zum nächsten Einkauf benötigt · freiwillig vorziehen',stockup)
        +optionalTreatMarkup()
