@@ -184,6 +184,10 @@ async function check(browser,label,width,height){
       const x=window.__modShoppingV678?.getState?.();
       return Array.isArray(x?.food?.gaps)&&x.food.gaps.length>=3;
     },{timeout:20000});
+    // V964: the actual production UI must never show either demonstration.
+    assert.equal(await root.locator('.is-stock-review-test-v962,.is-article-test-v961').count(),0);
+    // Explicit, in-memory opt-in exclusively in this isolated browser harness.
+    await page.evaluate(()=>{window.__MOD_SHOPPING_TEST_FIXTURES__=true;window.__modShoppingV678.render();});
     const review=root.locator('.is-stock-review');
     await review.waitFor({state:'visible'});
     assert.match(await review.innerText(),/299 g/);
@@ -276,6 +280,8 @@ async function check(browser,label,width,height){
     await demo.locator('[data-article-test-reset]').click();
     assert.doesNotMatch(await demo.locator('[data-test-new-article-queue]').innerText(),/Tofu/);
 
+    await page.evaluate(()=>{delete window.__MOD_SHOPPING_TEST_FIXTURES__;window.__modShoppingV678.render();});
+    assert.equal(await root.locator('.is-stock-review-test-v962,.is-article-test-v961').count(),0);
     // Actual handler against the mock database: no form opens, no product
     // or quantity is invented, and cancelling from cart removes the queue.
     const real=root.locator('[data-article-row="general:deferred-real-test"][data-article-choice="new"]');

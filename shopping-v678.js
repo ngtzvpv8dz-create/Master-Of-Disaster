@@ -1924,7 +1924,7 @@
       +overdueFoodWarningMarkup()
       +'<div class="shopping-sections-v643">'
       +stockReviewMarkup()
-      +stockReviewTestMarkup()
+      +(window.__MOD_SHOPPING_TEST_FIXTURES__===true?stockReviewTestMarkup():'')
       +sectionMarkup('now','PHASE 1 · EINKAUFEN','jetzt relevant',regularNow,addEntryActionMarkup())
       +sectionMarkup('stockup','ZUSÄTZLICHE VORRATSKÄUFE · OPTIONAL','Nicht bis zum nächsten Einkauf benötigt · freiwillig vorziehen',stockup)
        +optionalTreatMarkup()
@@ -1941,7 +1941,7 @@
       +purchasedMarkup()
       +reviewMarkup()
       +newArticleQueueMarkup()
-      +articleTestMarkup();
+      +(window.__MOD_SHOPPING_TEST_FIXTURES__===true?articleTestMarkup():'');
   }
 
   function loadingShell(){
@@ -3263,6 +3263,7 @@
       siblings.forEach(b=>b.disabled=true);
       try{
         if(lot===STOCK_REVIEW_TEST_ID_V962){
+          if(window.__MOD_SHOPPING_TEST_FIXTURES__!==true)return;
           if(String(stockReviewTestV962.version)!==version||stockReviewTestV962.status!=='unchecked')throw new Error('Testcharge verändert. Bitte erneut prüfen.');
           if(action==='good'){stockReviewTestV962={...stockReviewTestV962,status:'good',version:stockReviewTestV962.version+1};render();}
           else if(action==='discard'){
@@ -3299,7 +3300,7 @@
     root.querySelectorAll('[data-article-choice]').forEach(button=>button.addEventListener('click',async event=>{
       event.preventDefault();event.stopPropagation();
       const id=button.dataset.articleRow;
-      const fixture=ARTICLE_TEST_ROWS_V961.find(f=>f.id===id);
+      const fixture=window.__MOD_SHOPPING_TEST_FIXTURES__===true?ARTICLE_TEST_ROWS_V961.find(f=>f.id===id):null;
       const row=fixture?{...fixture,articleTest:true,section:'now',category:'Lebensmittel'}:rowMap.get(id);
       if(!row||row.section!=='now'||row.inCart)return;
       const choice=button.dataset.articleChoice;
