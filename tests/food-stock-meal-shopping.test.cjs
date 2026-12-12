@@ -152,18 +152,19 @@ test('unmeasured edible avocado yield cannot be an automatic grocery order; zero
   assert.ok(deriveShopping(data).some(gap=>/avocado/i.test(gap.label)&&gap.missing>0));
 });
 
-test('fresh vegetable stock respects purchase date plus seven days; fruit stays unchanged',()=>{
+test('existing produce uses conditional review after the planning window; future lots and use-by remain hard constraints',()=>{
  window.ModFoodFreshnessV913=require('../food-freshness-v913.js');
  try{
  const tomato=stock('tom','Tomaten','Tomaten',500);
  const data={inventory:[tomato],products:[],lots:[lot('fresh','tom',500,'2026-11-14')],meals:[meal('2026-11-16',[ingredient('Tomaten',300,'tom')]),meal('2026-11-22',[ingredient('Tomaten',200,'tom')])]};
- const gaps=deriveShopping(data);assert.equal(gaps.length,1);assert.equal(gaps[0].missing,200);assert.equal(gaps[0].shortageDate,'2026-11-22');
- data.lots=[lot('old','tom',500,'2026-11-08')];assert.equal(deriveShopping(data).reduce((s,x)=>s+x.missing,0),500);assert.equal(data.inventory[0].quantity,500,'forecast never disposes of stock');
+ const reviews=[];const gaps=deriveShopping(data,reviews);assert.equal(gaps.length,0);assert.ok(reviews.some(r=>r.quantity===200&&r.date==='2026-11-22'));
+ data.lots=[lot('old','tom',500,'2026-11-08')];const oldReviews=[];assert.equal(deriveShopping(data,oldReviews).length,0);assert.equal(oldReviews.reduce((sum,r)=>sum+r.quantity,0),500);assert.equal(data.inventory[0].quantity,500,'forecast never disposes of stock');
  data.lots=[lot('new','tom',500,'2026-11-17')];const prior=deriveShopping(data);assert.equal(prior.length,1);assert.equal(prior[0].missing,300);
- data.lots=[{...lot('fresh','tom',500,'2026-11-14'),best_before_date:'2026-11-15'}];assert.equal(deriveShopping(data).reduce((s,x)=>s+x.missing,0),500);
+ data.lots=[{...lot('fresh','tom',500,'2026-11-14'),best_before_date:'2026-11-15'}];const mhdReviews=[];assert.equal(deriveShopping(data,mhdReviews).length,0);assert.equal(mhdReviews.reduce((sum,r)=>sum+r.quantity,0),500);
+ data.lots[0].batch_data={date_type:'Verbrauchsdatum'};assert.equal(deriveShopping(data).reduce((s,x)=>s+x.missing,0),500);
  const avocado={id:'a',name:'Avocados Hass',family_name:'Avocado',quantity:3,unit:'Stück',is_active:true};
  const a={inventory:[avocado],products:[],lots:[{...lot('a1','a',3,'2026-11-14'),package_unit:'Stück',opened_remaining_unit:'Stück'}],meals:[meal('2026-11-17',[{name:'Avocado',quantity:1,unit:'Stück'}])]};
- assert.equal(deriveShopping(a).find(x=>/avocado/i.test(x.label)).missing,1);
+ const fruitReviews=[];assert.equal(deriveShopping(a,fruitReviews).length,0);assert.ok(fruitReviews.some(r=>/avocado/i.test(r.label)&&r.quantity===1));
  const chicken=stock('ch','Hähnchenbrustfilet','Hähnchenbrustfilet',5000);
  assert.equal(deriveShopping({inventory:[chicken],products:[],lots:[],meals:[meal('2026-11-16',[ingredient('Hähnchenbrustfilet',300,'ch')]),meal('2026-11-20',[ingredient('Hähnchenbrustfilet',300,'ch')])]}).length,0);
  }finally{delete window.ModFoodFreshnessV913;}
