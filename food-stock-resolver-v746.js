@@ -346,9 +346,18 @@
     };
   }
 
+  // Presence-only recipes never convert an unknown weight into zero stock.
+  // Only an explicitly confirmed existing unweighed item is known present.
+  function presenceStatus(info){
+    const rows=info?.stock?[info.stock]:(info?.rows||[]);
+    if(Number(info?.available)>0||rows.some(row=>Number(row.quantity)>0))return 'present';
+    if(rows.some(row=>row.quantity===null&&row.pending_weighing===true&&/Nutzer bestätigt[^.\n]{0,100}\bvorhanden\b/i.test(String(row.note||''))))return 'present';
+    return rows.some(row=>row.quantity===null||row.pending_weighing===true)?'unknown':'missing';
+  }
   return {
     version:VERSION,
     resolve,
+    presenceStatus,
     familyNeedMatch,
     familyForms,
     quantityInUnit,
