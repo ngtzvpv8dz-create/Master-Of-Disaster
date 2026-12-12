@@ -18,6 +18,7 @@ const dateToShopping={
   '2026-10-22':'2026-10-21'
 };
 const context={
+  fmtQty:(qty,unit)=>String(qty)+' '+unit,
   // Legacy unit-conversion tests deliberately mock shopping windows, with no lot data.
   window:{},
   num:value=>{const n=Number(value);return Number.isFinite(n)?n:null;},
