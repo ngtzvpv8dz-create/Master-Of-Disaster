@@ -1202,6 +1202,8 @@
     // Exact, already resolved inventory IDs are stronger than a family name.
     const allowed=(need.purchaseInventoryIds||[]).map(String);
     const exact=need.inventory_id?String(need.inventory_id):null;
+    // Do not infer recipe compatibility solely from catalogue family.
+    // For manual rows only the explicitly linked product / stock is certain.
     const compatible=matches.filter(m=>allowed.length?allowed.includes(String(m.product.inventory_id)):exact?String(m.product.inventory_id)===exact:false);
     if(direct&&!compatible.some(m=>m.product.id===direct.id)){
       const q=Number(direct.package_quantity);
@@ -1239,10 +1241,11 @@
       +'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="new">+ Neuer Artikel · Daten später</button></div>';
   }
   function newArticleQueueMarkup(){
-    const cart=(state.substitutions||[]).filter(s=>s.status==='cart'&&isNewArticlePending(s));
+    const cartKeys=new Set([...rowMap.values()].filter(r=>r.inCart).map(r=>String(r.key)));
+    const cart=(state.substitutions||[]).filter(s=>s.status==='cart'&&isNewArticlePending(s)&&cartKeys.has(String(s.shopping_key)));
     const purchases=pendingNewArticlePurchasesV961;
     const error=pendingNewArticleErrorV961;
-    const reviews=(state.reviews||[]).filter(r=>r.status==='new_product_pending');
+    const reviews=(state.reviews||[]).filter(r=>r.status==='new_product_pending'&&!r.product_id);
     const entries=[...cart.map(s=>({label:s.original_label,stage:'Im Wagen · Produktdaten offen'})),...purchases.map(i=>({label:i.original_label||i.label,stage:'Kauf vorgemerkt · Bon/Produkt prüfen'})),...reviews.filter(r=>!purchases.some(i=>String(i.id)===String(r.checkout_item_id))).map(r=>({label:r.receipt_label,stage:'Bonposition · Produktdaten offen'}))];
     if(!entries.length&&!error)return '';
     return '<section class="shopping-section-v643 is-new-article-queue-v961"><header><div><span>PRODUKTSTAMM ERWEITERN</span><small>Offene Artikel · keine automatische Produkt- oder Vorratsbuchung</small></div><strong>'+entries.length+'</strong></header><div class="shopping-list-v643">'+(error?'<p role="alert">Produktstamm-Erweiterung konnte nicht vollständig geladen werden. '+esc(error)+'</p>':'')+entries.map(i=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(i.label)+'</strong><b>Offen</b></div><div class="shopping-item-meta-v643">'+esc(i.stage)+'</div></article>').join('')+'</div></section>';
@@ -2262,16 +2265,24 @@
   async function chooseShoppingArticle(row,choice){
     const payload=articleSelectionPayload(row,choice);
     if(row.articleTest){articleTestStateV961[row.id]=payload;articleTestOpenV961=true;render();return;}
-    await saveSubstitution(row,payload);
+    if(articleSelectionBusyV961.has(row.key))return;
+    articleSelectionBusyV961.add(row.key);
+    try{await saveSubstitution(row,payload);}
+    finally{articleSelectionBusyV961.delete(row.key);}
   }
   function openArticlePicker(row){
     document.getElementById('shoppingArticlePickerV961')?.remove();
     const modal=document.createElement('div');
     modal.id='shoppingArticlePickerV961';modal.className='shopping-modal-v643';
+    const choices=articleChoices(row);
     modal.innerHTML='<div class="shopping-modal-card-v643"><div class="shopping-modal-head-v643"><strong>'+esc(row.label)+'</strong><button type="button" data-article-close>✕</button></div><p>Bekannte passende Produkte</p>'
-      +articleChoices(row).map(choice=>'<button type="button" class="shopping-add-entry-v683" data-article-pick="'+esc(choice.product.id)+'">'+esc(productLabel(choice.product))+' · '+esc(choice.count)+' ×</button>').join('')+'</div>';
+      +(choices.length?choices.map(choice=>'<button type="button" class="shopping-add-entry-v683" data-article-pick="'+esc(choice.product.id)+'">'+esc(productLabel(choice.product))+' · '+esc(choice.count)+' ×</button>').join(''):'<p>Kein eindeutig passendes Produkt mit verlässlicher Packungsmenge gefunden.</p>')
+      +(!row.articleTest?'<button type="button" class="shopping-add-entry-v683" data-article-other-known>Weitere Produkte im Stamm · Ersatz & Menge prüfen</button>':'')
+      +'</div>';
     document.body.appendChild(modal);
     modal.querySelector('[data-article-close]').onclick=()=>modal.remove();
+    modal.querySelector('[data-article-other-known]')?.addEventListener('click',()=>{modal.remove();openSubstitutionModal(row);});
+    modal.addEventListener('click',e=>{if(e.target===modal)modal.remove();});
     modal.querySelectorAll('[data-article-pick]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await chooseShoppingArticle(row,button.dataset.articlePick);modal.remove();}catch(e){button.disabled=false;alert(e.message||'Auswahl fehlgeschlagen');}});
   }
 
@@ -3257,10 +3268,11 @@
       const row=fixture?{...fixture,articleTest:true,section:'now',category:'Lebensmittel'}:rowMap.get(id);
       if(!row)return;
       const choice=button.dataset.articleChoice;
-      button.disabled=true;
+      const siblings=[...root.querySelectorAll('[data-article-choice]')].filter(b=>b.dataset.articleRow===id);
+      siblings.forEach(b=>b.disabled=true);
       try{if(choice==='known')openArticlePicker(row);else await chooseShoppingArticle(row,choice);}
       catch(e){alert(e.message||'Artikelauswahl fehlgeschlagen');}
-      finally{button.disabled=false;}
+      finally{siblings.forEach(b=>b.disabled=false);}
     }));
     root.querySelector('[data-article-test-reset]')?.addEventListener('click',()=>{articleTestStateV961={};articleTestOpenV961=true;render();});
     root.querySelector('.is-article-test-v961')?.addEventListener('toggle',event=>{articleTestOpenV961=event.currentTarget.open;});
@@ -3339,6 +3351,7 @@
     document.getElementById('shoppingProductPickerV644')?.remove();
     document.getElementById('shoppingPurchaseDetailsV756')?.remove();
     document.getElementById('shoppingCheckoutV645')?.remove();
+    document.getElementById('shoppingArticlePickerV961')?.remove();
     document.getElementById('shoppingReceiptAttachV678')?.remove();
     return true;
   }
