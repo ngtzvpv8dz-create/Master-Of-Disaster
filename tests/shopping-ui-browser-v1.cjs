@@ -60,6 +60,7 @@ async function check(browser,label,width,height){
   try{
     page=await ctx.newPage();
     page.on('pageerror',e=>failures.push(e.message));
+    page.on('dialog',async dialog=>{console.error('Browser dialog:',dialog.message());await dialog.dismiss();});
     await page.goto(base+'/?shopping-browser-smoke='+label,
       {waitUntil:'domcontentloaded',timeout:60000});
     await page.locator('main.app').waitFor({timeout:20000});
@@ -128,11 +129,30 @@ async function check(browser,label,width,height){
         'return {deriveShopping,regularShoppingDate};})();')({},{});
       const gaps=partial.deriveShopping(fixture);
       window.__shoppingSmokeGaps=gaps;
+      const reviewStock={id:'review-tomato',name:'Tomaten',family_name:'Tomaten',quantity:299,unit:'g',is_active:true};
+      const reviewLot={id:'review-lot',inventory_id:reviewStock.id,opened_remaining_quantity:299,opened_remaining_unit:'g',package_unit:'g',package_quantity:500,unopened_packages:0,purchased_on:'2026-11-10',updated_at:'2026-11-18T10:00:00+00:00'};
+      const reviewItems=[{label:'Tomaten',currentStock:'299 g',date:'2026-11-18',message:'Zustand prüfen',lotIds:[reviewLot.id]}];
+      window.__stockReviewCalls=[];
+      // Browser test exercises the real Shopping event handler and refresh,
+      // while the actual transactional RPC is tested separately in rollback.
+      window.__modFoodV544.reviewShoppingStockLot=async(id,version,action)=>{
+        window.__stockReviewCalls.push({id,version,action});
+        reviewItems.splice(0,1);
+        return {action:'good',quantity:299};
+      };
+      window.__modFoodV544.openShoppingReviewDiscard=(id,version)=>{
+        window.__stockReviewCalls.push({id,version,action:'open-discard'});
+        const modal=document.createElement('div');modal.id='test-stock-discard-modal';
+        modal.style.cssText='position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:rgba(0,0,0,.4)';
+        modal.innerHTML='<button type="button" style="min-width:100px;min-height:44px">Abbrechen</button>';
+        modal.querySelector('button').onclick=()=>modal.remove();
+        document.body.appendChild(modal);return modal;
+      };
       window.__modFoodV544.getShoppingSnapshot=async()=>({
-        gaps,inventory:fixture.inventory,products:fixture.products,
+        gaps,inventory:[...fixture.inventory,reviewStock],products:fixture.products,
         plannedShoppingUses:fixture.meals.flatMap(m=>
           m.ingredients.map(i=>({name:i.name,date:m.meal_date,unit:i.unit}))),
-        manualFood:[],cartKeys:[],inventoryLots:[],inventoryAliases:[],
+        manualFood:[],cartKeys:[],inventoryLots:[reviewLot],inventoryAliases:[],stockReviews:reviewItems,
         overdueMeals:[],mealPlanVerified:true
       });
       window.__modShoppingV678.open();
@@ -143,6 +163,33 @@ async function check(browser,label,width,height){
       const x=window.__modShoppingV678?.getState?.();
       return Array.isArray(x?.food?.gaps)&&x.food.gaps.length>=3;
     },{timeout:20000});
+    const review=root.locator('.is-stock-review');
+    await review.waitFor({state:'visible'});
+    assert.match(await review.innerText(),/299 g/);
+    await review.locator('[data-stock-review-action="discard"]').click();
+    await page.locator('#test-stock-discard-modal').waitFor({state:'visible'});
+    await page.locator('#test-stock-discard-modal button').click();
+    await page.locator('#test-stock-discard-modal').waitFor({state:'detached'});
+    assert.equal((await page.evaluate(()=>window.__stockReviewCalls)).length,1,'cancel must not trigger a second review action');
+    await review.locator('[data-stock-review-action="good"]').click();
+    try{
+      await page.waitForFunction(()=>window.__stockReviewCalls.length===2,{},{timeout:5000});
+      await review.waitFor({state:'hidden',timeout:10000});
+    }catch(error){
+      console.error('Stock review diagnostics',await page.evaluate(()=>({
+        calls:window.__stockReviewCalls,
+        reviews:window.__modShoppingV678.getState().food?.stockReviews,
+        good:document.querySelector('[data-stock-review-action="good"]')?.outerHTML,
+        snapshot:typeof window.__modFoodV544.getShoppingSnapshot,
+        reviewApi:typeof window.__modFoodV544.reviewShoppingStockLot
+      })));
+      throw error;
+    }
+    const calls=await page.evaluate(()=>window.__stockReviewCalls);
+    assert.deepEqual(calls,[
+      {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'open-discard'},
+      {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'good'}
+    ]);
     // Later shopping dates are collapsed by default. Open the actual
     // date group as a user would, then verify its visible purchase amounts.
     const later=page.locator('#modShoppingV643 details.shopping-date-group-v678');
