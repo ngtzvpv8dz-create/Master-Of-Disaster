@@ -3807,7 +3807,7 @@
           uses:[],presenceOnly:true,stockUnverified:matches.some(row=>row.pending_weighing===true)});
       }
     }
-    const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
+    const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),conditionalExisting:true,resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
     const projectedCoverage=new Map((projection?.coverage||[]).filter(row=>row.ingredientId).map(row=>[String(row.ingredientId),row]));
 
     const shortageDateFor=(need,available)=>{
@@ -3994,7 +3994,7 @@
       [...windows.values()].sort((a,b)=>a.buyFrom.localeCompare(b.buyFrom)).forEach(window=>{
         const projectedBeforeWindow=datedLedger?datedLedger.reduce((sum,lot)=>sum+lot.available,0):null;
         const plannedCoverage=covered?window.uses.map(use=>projectedCoverage.get(String(use.ingredientId))):null;
-        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
+        const dated=plannedCoverage?{supplied:plannedCoverage.reduce((s,row)=>s+row.supplied,0),shortageDate:plannedCoverage.find(row=>row.supplied+1e-8<row.requested)?.date||null,reviewUses:plannedCoverage.filter(row=>Number(row.reviewQuantity)>0).map(row=>({date:row.date,quantity:row.reviewQuantity})),missingUses:window.uses.flatMap((use,index)=>plannedCoverage[index].requested-plannedCoverage[index].supplied>1e-8?[{...use,quantity:plannedCoverage[index].requested-plannedCoverage[index].supplied}]:[])}:datedLedger?takeDatedProduce(datedLedger,window.uses):null;
         let reservedShortageDate=null;
         const missingUses=dated?.missingUses||[];
         let available=dated?dated.supplied:0;
