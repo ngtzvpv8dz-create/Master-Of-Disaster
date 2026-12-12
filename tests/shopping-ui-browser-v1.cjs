@@ -15,7 +15,7 @@ const server=process.env.SHOPPING_TEST_BASE_URL?null:
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const foodSource=fs.readFileSync(path.join(__dirname,'..','food-v544.js'),'utf8');
 const fragment=foodSource.slice(foodSource.indexOf('(function(){'),foodSource.indexOf('function shoppingView(data)'));
-assert(fragment.includes('function deriveShopping(data)'),'real Food shopping algorithm must be included');
+assert(/function deriveShopping\(data(?:,stockReviews=\[\])?\)/.test(fragment),'real Food shopping algorithm must be included');
 const fixture={
   meals:[
     {meal_date:'2026-11-18',meal_type:'snack',status:'planned',ingredients:[
