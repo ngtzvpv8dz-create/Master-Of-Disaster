@@ -211,6 +211,38 @@ async function check(browser,label,width,height){
       {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'open-discard'},
       {id:'review-lot',version:'2026-11-18T10:00:00+00:00',action:'good'}
     ]);
+    // V962: exactly the same state-review buttons and discard dialog,
+    // but no real stock RPC / checkout writes for the demonstration lot.
+    const demoStock=root.locator('.is-stock-review-test-v962');
+    await demoStock.waitFor({state:'visible'});
+    assert.match(await demoStock.innerText(),/300 g/);
+    await demoStock.locator('[data-stock-review-action="good"]').click();
+    assert.match(await demoStock.innerText(),/Noch gut bestätigt/);
+    assert.match(await demoStock.innerText(),/Testbestand: 300 g/);
+    await demoStock.locator('[data-stock-review-test-reset]').click();
+    await demoStock.locator('[data-stock-review-action="discard"]').click();
+    const stockModal=page.locator('.food-modal-v544').filter({hasText:'TEST · Testgemüse'});
+    await stockModal.waitFor({state:'visible'});
+    await stockModal.locator('[data-food-modal-close]').click();
+    await stockModal.waitFor({state:'detached'});
+    assert.match(await demoStock.innerText(),/300 g/);
+    await demoStock.locator('[data-stock-review-action="discard"]').click();
+    await stockModal.waitFor({state:'visible'});
+    await stockModal.locator('input[name="remaining"]').fill('120');
+    await stockModal.locator('button[type="submit"]').click();
+    await stockModal.waitFor({state:'detached'});
+    assert.match(await demoStock.innerText(),/Testbestand: 120 g/);
+    assert.match(await demoStock.innerText(),/Simulierter Einkaufsbedarf: 180 g/);
+    await demoStock.locator('[data-stock-review-test-reset]').click();
+    await demoStock.locator('[data-stock-review-action="discard"]').click();
+    await stockModal.waitFor({state:'visible'});
+    await stockModal.locator('button[type="submit"]').click();
+    await stockModal.waitFor({state:'detached'});
+    assert.match(await demoStock.innerText(),/Testbestand: 0 g/);
+    assert.match(await demoStock.innerText(),/Simulierter Einkaufsbedarf: 300 g/);
+    await demoStock.locator('[data-stock-review-test-reset]').click();
+    assert.equal(await page.evaluate(()=>window.__stockReviewCalls.length),2,'test fixture must never reach actual stock RPC');
+    assert.equal(await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_substitutions.length),0);
     // Three isolated user-test ingredients must run the same choice UI
     // without modifying the fake database or actual cart.
     const demo=root.locator('.is-article-test-v961');
