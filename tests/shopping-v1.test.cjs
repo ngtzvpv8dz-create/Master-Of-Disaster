@@ -141,7 +141,7 @@ function decemberModules(){
     seasoningByTaste:f.seasoningByTaste,
     resolveIngredientStock:d=>resolver.resolve({item:{name:d.name,unit:d.unit},inventoryRows:d.inventoryRows,inventoryAliases:d.inventoryAliases})
   };
-  const sh=loadSource('shopping-v678.js','function productLabel(product)','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,state}',"function shoppingPackageSummary(){return ''; }",context);
+  const sh=loadSource('shopping-v678.js','function productLabel(product)','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,shoppingPackSuggestion,stockReviewMarkup,state}',"function shoppingPackageSummary(){return ''; }",context);
   return {resolver,f,sh};
 }
 function decemberFixtures(){
@@ -258,4 +258,99 @@ test('optional reserve does not hide current deficit and recalculates stale amou
   assert.equal(rows.find(r=>r.section==='stockup').checkoutOverrideQuantity,408);
   sh.state.food.gaps=[];
   assert.equal(sh.buildRows().filter(r=>r.section==='stockup').length,0);
+});
+
+// #542: existing stock, conditional freshness and physical bookings are distinct.
+function reviewFixture(){
+  const inventory=[
+    {id:'cabbage',name:'Weißkohl',family_name:'Weißkohl',quantity:2024,unit:'g',is_active:true},
+    {id:'tomato',name:'Tomate Mix · Mini Roma / Cherry gelb',family_name:'Tomaten',quantity:299,unit:'g',is_active:true},
+    {id:'lemon',name:'Zitrone',family_name:'Zitrone',quantity:139,unit:'g',is_active:true},
+    {id:'coriander',name:'Koriandersaat gemahlen',family_name:'Koriandersaat gemahlen',quantity:25,unit:'g',is_active:true},
+    {id:'nutmeg',name:'Muskatnuss gemahlen',family_name:'Muskat',quantity:null,unit:'g',pending_weighing:true,note:'Nutzer bestätigt vorhanden; keine Mengenangabe.',is_active:true},
+    {id:'corn',name:'Sonnenmais Konserve',family_name:'Mais',quantity:0,unit:'g',is_active:true}
+  ];
+  const aliases=[{inventory_id:'coriander',alias:'Koriander gemahlen'},{inventory_id:'nutmeg',alias:'Muskatnuss'}];
+  const lots=[
+    {id:'cabbage-lot',inventory_id:'cabbage',purchased_on:'2026-11-25',opened_remaining_quantity:2024,opened_remaining_unit:'g'},
+    {id:'tomato-lot',inventory_id:'tomato',purchased_on:'2026-11-24',opened_remaining_quantity:299,opened_remaining_unit:'g'},
+    {id:'lemon-lot',inventory_id:'lemon',purchased_on:'2026-11-18',unopened_packages:1,package_quantity:139,package_unit:'g',batch_data:{gross_piece_weight_g:139}}
+  ];
+  const products=[
+    {id:'corn-small',inventory_id:'corn',product_name:'Sonnenmais',variant:'natursüß · 235 g Abtropfgewicht',package_quantity:300,package_unit:'g',product_data:{drained_weight_g:235},active:true},
+    {id:'corn-big',inventory_id:'corn',product_name:'Sonnenmais',variant:'natursüß · 285 g Abtropfgewicht',package_quantity:340,package_unit:'g',product_data:{drained_weight_g:285},active:true}
+  ];
+  const ing=(id,name,quantity,unit='g')=>({id,name,label:name,quantity,unit,inventory_id:null});
+  const meal=(meal_date,meal_type,ingredients)=>({meal_date,meal_type,status:'planned',ingredients});
+  return {inventory,aliases,lots,products,cart:[],meals:[
+    meal('2026-12-05','dinner',[ing('t1','Tomaten',299)]),
+    meal('2026-12-06','dinner',[ing('w1','Weißkohl',2024),ing('c1','Koriander gemahlen',null,'nach Belieben')]),
+    meal('2026-12-07','breakfast',[ing('t2','Tomaten',150),ing('m1','Sonnenmais Konserve',60)]),
+    meal('2026-12-07','dinner',[ing('m2','Sonnenmais Konserve',225)]),
+    meal('2026-12-08','dinner',[ing('l1','Zitrone',1,'Stück'),ing('n1','Muskatnuss',null,'nach Belieben')])
+  ]};
+}
+test('old physical produce remains in stock; conditional review is separate from required purchase',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture(),reviews=[];
+  const before=JSON.stringify(d);
+  const gaps=f.deriveShopping(d,reviews);
+  assert.equal(JSON.stringify(d),before,'projection must never mutate physical stock');
+  assert.ok(!gaps.some(g=>/weißkohl|zitrone/i.test(g.label)));
+  assert.ok(reviews.some(r=>r.label==='Weißkohl'&&r.quantity===2024));
+  assert.ok(reviews.some(r=>r.label==='Zitrone'&&r.quantity===1&&r.currentStock.includes('139 g')));
+  const t=gaps.find(g=>/tomat/i.test(g.label));
+  assert.equal(t.currentAvailable,299);
+  assert.equal(t.missing,150);
+  connect(sh,d,gaps);sh.state.food.stockReviews=reviews;
+  assert.match(sh.buildRows().find(r=>/tomat/i.test(r.label)).currentStock,/299 g/);
+  const markup=sh.stockReviewMarkup();
+  assert.match(markup,/VORHANDENEN VORRAT PRÜFEN/);
+  assert.match(markup,/2024|2\.024/);
+  assert.doesNotMatch(markup,/data-shopping-cart/);
+});
+test('completed tomato meal changes current stock only after actual booking, not planning',()=>{
+  const {f}=decemberModules(),d=reviewFixture();
+  const prior=f.deriveShopping(d).find(g=>/tomat/i.test(g.label));
+  assert.equal(prior.currentAvailable,299);
+  assert.equal(prior.missing,150);
+  d.meals[0].status='completed';
+  d.meals[0].inventory_booked_at='2026-12-05T17:00:00Z';
+  d.inventory.find(x=>x.id==='tomato').quantity=0;
+  d.lots.find(x=>x.id==='tomato-lot').opened_remaining_quantity=0;
+  const after=f.deriveShopping(d).find(g=>/tomat/i.test(g.label));
+  assert.equal(after.currentAvailable,0);
+  assert.equal(after.missing,150,'completed use must not be reserved again');
+});
+test('hard consumption date still blocks coverage without falsifying physical stock',()=>{
+  const {f}=decemberModules(),d=reviewFixture(),reviews=[];
+  const lot=d.lots.find(x=>x.id==='cabbage-lot');
+  lot.best_before_date='2026-12-04';lot.batch_data={date_type:'use_by'};
+  const g=f.deriveShopping(d,reviews).find(g=>/weißkohl/i.test(g.label));
+  assert.equal(g.missing,2024);
+  assert.equal(g.currentAvailable,2024);
+  assert.ok(!reviews.some(r=>r.label==='Weißkohl'));
+});
+test('spice aliases resolve known positive and confirmed unweighed stock without fictitious grams',()=>{
+  const {f}=decemberModules(),d=reviewFixture(),reviews=[];
+  const gaps=f.deriveShopping(d,reviews);
+  assert.ok(!gaps.some(g=>/koriander|muskat/i.test(g.label)));
+  assert.ok(!reviews.some(r=>/muskat/i.test(r.label)));
+  const nutmeg=d.inventory.find(x=>x.id==='nutmeg');
+  assert.equal(nutmeg.quantity,null);
+  nutmeg.note='Menge und Vorhandensein ungeklärt';
+  const review2=[];
+  assert.ok(!f.deriveShopping(d,review2).some(g=>/muskat/i.test(g.label)));
+  assert.ok(review2.some(r=>/muskat/i.test(r.label)));
+  nutmeg.quantity=0;nutmeg.pending_weighing=false;
+  assert.ok(f.deriveShopping(d).some(g=>/muskat/i.test(g.label)&&g.presenceOnly&&g.missing===1));
+});
+test('actual corn package suggestion covers 285 g drained, not 300 g nominal',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture();
+  const gaps=f.deriveShopping(d);
+  connect(sh,d,gaps);
+  const corn=gaps.find(g=>/mais/i.test(g.label));
+  assert.equal(corn.missing,285);
+  assert.match(sh.shoppingPackSuggestion(corn),/1 × 340 g.*285 g Abtropfgewicht/);
+  sh.state.products=d.products.filter(p=>p.id==='corn-small');
+  assert.match(sh.shoppingPackSuggestion(corn),/2 × 300 g.*235 g Abtropfgewicht/);
 });
