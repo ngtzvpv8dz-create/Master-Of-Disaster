@@ -1227,7 +1227,7 @@
         const amount=[qty>0?fmtQty(qty,lot.package_unit):'',opened>0?fmtQty(opened,lot.opened_remaining_unit||lot.package_unit):''].filter(Boolean).join(' + ');
         const disabled=!(lot.updated_at&&stock&&amount)?' disabled':'';
         const attrs=' data-stock-review-lot="'+esc(lot.id)+'" data-stock-review-version="'+esc(lot.updated_at||'')+'"';
-        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px"><button type="button" class="shopping-add-entry-v683"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-add-entry-v683"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
+        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px"><button type="button" class="shopping-stock-review-good-v960" style="min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;border:1px solid #388a57;border-radius:10px;background:rgba(38,128,73,.12);color:inherit;font:inherit;padding:8px;cursor:pointer"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-stock-review-discard-v960" style="min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;border:1px solid #a34a4a;border-radius:10px;background:rgba(163,74,74,.12);color:inherit;font:inherit;padding:8px;cursor:pointer"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
       }
       if(!lots.length||item.unresolvedReview){
         cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
@@ -3088,24 +3088,28 @@
     await reload({refreshFood:false});
   }
   function bind(root){
-    root.querySelectorAll('[data-stock-review-action]').forEach(button=>button.addEventListener('click',async()=>{
+    root.querySelectorAll('[data-stock-review-action]').forEach(button=>{
+      const action=button.getAttribute('data-stock-review-action');
+      button.addEventListener('click',async event=>{
+      event.preventDefault();event.stopPropagation();
       const api=window.__modFoodV544;
-      const lot=button.dataset.stockReviewLot,version=button.dataset.stockReviewVersion;
+      const lot=button.getAttribute('data-stock-review-lot'),version=button.getAttribute('data-stock-review-version');
       if(!lot||!version)return;
       const siblings=[...root.querySelectorAll('[data-stock-review-action]')].filter(b=>b.dataset.stockReviewLot===lot);
       siblings.forEach(b=>b.disabled=true);
       try{
-        if(button.dataset.stockReviewAction==='good'){
+        if(action==='good'){
           if(!api?.reviewShoppingStockLot)throw new Error('Vorratsprüfung nicht verfügbar. Bitte App aktualisieren.');
           await api.reviewShoppingStockLot(lot,version,'good');
           await reload();
-        }else{
+        }else if(action==='discard'){
           if(!api?.openShoppingReviewDiscard)throw new Error('Vorratsprüfung nicht verfügbar. Bitte App aktualisieren.');
           api.openShoppingReviewDiscard(lot,version,()=>reload());
         }
       }catch(error){alert(error?.message||'Prüfung konnte nicht gespeichert werden.');}
       finally{siblings.forEach(b=>b.disabled=false);}
-    }));
+      });
+    });
     root.querySelectorAll('[data-treat-add],[data-treat-dismiss]').forEach(button=>button.addEventListener('click',async()=>{
       const add=button.hasAttribute('data-treat-add');
       const key=button.dataset.treatAdd||button.dataset.treatDismiss;
