@@ -3637,9 +3637,16 @@
         const product=(data.products||[]).find(p=>p.id===lot.product_id);
         const end=policy.deadline(bought,kind,{mhd:lot.best_before_date,openedOn:lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at,item:stock,product});
         const dataType=String(lot.batch_data?.date_type||lot.batch_data?.expiry_type||'');
-        const hardEnd=shoppingDateValue(lot.batch_data?.use_by)
-          ||shoppingDateValue(lot.batch_data?.use_by_current_lot)
-          ||(/use.by|verbrauchsdatum/i.test(dataType)?shoppingDateValue(lot.best_before_date):null);
+        const opened=shoppingDateValue(lot.batch_data?.opened_on||lot.batch_data?.opened_at||lot.opened_at);
+        const explicitOpenDays=Number(product?.product_data?.after_open_use_within_days);
+        const explicitInclusive=Number(product?.product_data?.max_calendar_days_from_open_including_opening_day);
+        const hardEnd=[
+          shoppingDateValue(lot.batch_data?.use_by),
+          shoppingDateValue(lot.batch_data?.use_by_current_lot),
+          /use.by|verbrauchsdatum/i.test(dataType)?shoppingDateValue(lot.best_before_date):null,
+          opened&&Number.isInteger(explicitOpenDays)&&explicitOpenDays>0?plusDays(opened,explicitOpenDays):null,
+          opened&&Number.isInteger(explicitInclusive)&&explicitInclusive>0?plusDays(opened,explicitInclusive-1):null
+        ].filter(Boolean).sort()[0]||null;
         const q=(value,unit)=>inventoryQuantityInUnit({...stock,quantity:Number(value)||0,unit:unit||stock.unit},need.unit).available;
         const amount=kind==='fruit'&&stock.unit==='g'&&need.unit==='Stück'
           ?shoppingWholeFruitLotCount(lot)
