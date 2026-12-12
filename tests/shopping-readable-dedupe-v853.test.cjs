@@ -59,7 +59,8 @@ test('shopping cards show only the next recipe date and one useful package hint'
   };
   assert.equal(describe(paprika),'Nächster Bedarf: 28.10\nPackungsvorschlag: 2 × 500 g Spitzpaprika');
   assert.doesNotMatch(describe(pepper),/Gesamtkaufmenge|Rezeptbedarf|Filialbestand|Empfehlung|Packungsgröße prüfen/);
-  assert.match(js,/compactDescription=shoppingCompactDescription\(row\)/);
+  assert.match(js,/compactDescription=shoppingCompactDescription\(choices.length\?\{\.\.\.row,packHint:''\}:row\)/);
+  assert.match(js,/shopping-proposal-label-v963/);
   assert.match(css,/white-space:pre-line/);
   assert.match(css,/overflow-wrap:anywhere/);
   assert.match(html,/shopping-v678\.css\?v=[a-zA-Z0-9-]+/);
