@@ -1231,11 +1231,15 @@
     const measure=articlePurchaseMeasure(match,row);if(!measure)throw new Error('Kaufmenge nicht eindeutig. Bitte Kaufdetails prüfen.');
     return {label:[product.brand,product.product_name,product.variant].filter(Boolean).join(' · ')||row.label,...measure,productId:product.id,inventoryId:product.inventory_id||null,purchaseData:{article_choice:'known',outer_package_count:match.count,...(match.drainedPack?{nominal_package_g:Number(product.package_quantity),drained_weight_g:match.drainedPack}: {})}};
   }
-  function articleChoiceMarkup(row){
-    if(row.blockPurchase||row.section!=='now'||row.inCart||(!row.articleTest&&row.category!=='Lebensmittel'))return '';
-    const choices=articleChoices(row),first=choices[0];
+  function articleSelectionEnabled(row){
+    return !row.blockPurchase&&row.section==='now'&&!row.inCart&&(row.articleTest||row.category==='Lebensmittel');
+  }
+  function articleChoiceMarkup(row,choices=null){
+    if(!articleSelectionEnabled(row))return '';
+    const first=(choices||articleChoices(row))[0];
     const attr=' data-article-row="'+esc(row.id)+'"';
     return '<div class="shopping-article-choice-v961 shopping-actions-v643" role="group" aria-label="Artikel auswählen">'
+      +(first?'<span class="shopping-proposal-label-v963">'+esc('Vorschlag: '+first.count+' × '+productLabel(first.product))+'</span>':'')
       +(first?'<button type="button" class="is-proposal-v963"'+attr+' data-article-choice="'+esc(first.product.id)+'" title="'+esc(productLabel(first.product)+' · '+first.count+' ×')+'" aria-label="'+esc('Vorschlag übernehmen: '+productLabel(first.product)+' · '+first.count+' ×')+'">✓ Vorschlag</button>':'')
       +'<button type="button"'+attr+' data-article-choice="known" aria-label="Anderen bekannten Artikel wählen">Anderer Artikel</button>'
       +'<button type="button"'+attr+' data-article-choice="new" aria-label="Neuer Artikel · Daten später">＋ Neu</button></div>';
@@ -1257,7 +1261,9 @@
   }
   function rowMarkup(row){
     const retailer=shoppingRetailerHint(row);
-    const compactDescription=shoppingCompactDescription(row);
+    const choices=articleSelectionEnabled(row)?articleChoices(row):[];
+    const articleChoice=articleChoiceMarkup(row,choices);
+    const compactDescription=shoppingCompactDescription(choices.length?{...row,packHint:''}:row);
     const retailerLine=retailer
       ?'<div class="shopping-retailer-line-v851"><small>HÄNDLER-TIPP</small><span class="shopping-retailer-badge-v851" title="Empfehlung, keine bestätigte Filialverfügbarkeit">'+esc(retailer)+'</span></div>'
       :'';
@@ -1288,7 +1294,6 @@
       ?'<button type="button" class="is-quiet" data-shopping-delete="'+esc(row.id)+'">Entfernen</button>'
       :'';
 
-    const articleChoice=articleChoiceMarkup(row);
     const substituteAction=row.section==='now'&&!row.inCart&&!articleChoice
       ?'<button type="button" class="'+(row.substitution?'is-substitute-v698':'')+'" data-shopping-substitute="'+esc(row.id)+'">'+(row.substitution?'Ersatz ändern':'Ersatz')+'</button>'
       :'';
