@@ -468,18 +468,18 @@
   // V821: Display a realistic pack-size suggestion next to the precise
   // deficit. This is advisory; never silently changes purchase quantities,
   // picks a replacement, or books inventory.
-  function shoppingPackSuggestion(item){
-    if(!item||item.garlic)return '';
+  function shoppingPackChoices(item){
+    if(!item||item.garlic)return [];
     const missing=Number(item.missing)||0;
     const unit=String(item.unit||'').trim();
-    if(missing<=0||!unit)return '';
+    if(missing<=0||!unit)return [];
     const stocks=(state.food?.inventory||[]).filter(s=>s.is_active!==false);
     const targetFamily=familyText(item.label||'');
     const candidateIds=new Set((item.purchaseInventoryIds||[]).map(String));
     const candidates=stocks.filter(stock=>candidateIds.has(String(stock.id))||(item.inventory_id
       ?String(stock.id||'')===String(item.inventory_id)
       :familyText(stock.family_name||'')===targetFamily));
-    if(!candidates.length)return '';
+    if(!candidates.length)return [];
     const matches=[];
     for(const stock of candidates){
       for(const product of (state.products||[]).filter(p=>p.active!==false&&String(p.inventory_id||'')===String(stock.id))){
@@ -493,7 +493,7 @@
           displayUnit=unit==='Stück'?'Stück':'Scheiben';
         }
         else if(unit==='g'&&/^(?:lauch|frühlings)zwiebeln?$/i.test(String(item.label||''))&&product.package_unit==='Bund'){
-          return 'Packungsvorschlag: 1 Bund (tatsächliches Gewicht prüfen)';
+          continue;
         }
         const drained=Number(product.product_data?.drained_weight_g);
         if(unit==='g'&&String(product.package_unit||'')==='g'&&Number.isFinite(drained)&&drained>0&&drained<=perPack){
@@ -504,7 +504,7 @@
         matches.push({product,perPack,displayUnit,nominalPack,drainedPack,count,surplus:Math.max(0,count*perPack-missing),stockAmount:Number(stock.quantity)||0});
       }
     }
-    if(!matches.length)return '';
+    if(!matches.length)return [];
     // Rank the usable amount, not nominal fill weight. Minimize excess,
     // then the number of whole packs. Existing stock is only a tie-breaker.
     matches.sort((a,b)=>
@@ -512,7 +512,15 @@
       (b.stockAmount>0?1:0)-(a.stockAmount>0?1:0)||
       a.perPack-b.perPack||
       String(a.product.product_name||'').localeCompare(String(b.product.product_name||''),'de'));
-    const pick=matches[0];
+    return matches;
+  }
+
+  function shoppingPackSuggestion(item){
+    const pick=shoppingPackChoices(item)[0];
+    if(!pick){
+      if(item?.unit==='g'&&/^(?:lauch|frühlings)zwiebeln?$/i.test(String(item.label||''))&&(state.products||[]).some(p=>p.active!==false&&p.package_unit==='Bund'&&(item.purchaseInventoryIds||[]).includes(p.inventory_id)))return 'Packungsvorschlag: 1 Bund (tatsächliches Gewicht prüfen)';
+      return '';
+    }
     const count=pick.count;
     const format=n=>Number.isInteger(n)?String(n):String(n).replace('.',',');
     const description=String(pick.product.product_name||item.label||'').trim();
@@ -584,6 +592,7 @@
           +fmtQty(buyQuantity,buyUnit)+(skyrPack?' ('+skyrPack.packs+' Becher)':''),
         currentStock:item.presenceOnly?(item.stockUnverified?'Bestand prüfen':'Nicht im Vorrat nachgewiesen'):'Aktuell im Vorrat '+(item.currentStockLabel||fmtQty(currentAvailable,item.unit)),
         projectionText,
+        articleNeed:item,
         nextUseDate:firstUpcomingUse,nextUseQuantity:(item.uses||[]).filter(use=>use.date===firstUpcomingUse).reduce((sum,use)=>sum+(Number(use.quantity)||0),0),nextUseUnit:item.unit,packHint:packSuggestion,presenceOnly:item.presenceOnly===true,
         secondary:(usePlan?'Rezeptbedarf:\n'+usePlan.replace(/ · /g,'\n'):'Planbedarf: '+fmtQty(item.required,item.unit))
           +(tomatoStockDetail?'\nVorhandene Tomatensorten:\n'+tomatoStockDetail:'')
@@ -1148,6 +1157,61 @@
     return original==='Lebensmittel'?'':original;
   }
 
+  // Article choice is a purchase intention, never a new catalogue product.
+  const ARTICLE_TEST_ROWS_V961=[
+    {id:'test-v961-bread',label:'Vollkornbrot',need:'3 Scheiben',products:[{id:'test-bread-a',product_name:'TEST Roggenvollkornbrot',package_quantity:500,package_unit:'g'},{id:'test-bread-b',product_name:'TEST Weizenvollkornbrot',package_quantity:400,package_unit:'g'}]},
+    {id:'test-v961-corn',label:'Sonnenmais',need:'285 g Abtropfgewicht',products:[{id:'test-corn-a',product_name:'TEST Sonnenmais 340 g / 285 g abgetropft',package_quantity:340,package_unit:'g'},{id:'test-corn-b',product_name:'TEST Sonnenmais 300 g / 235 g abgetropft',package_quantity:300,package_unit:'g'}]},
+    {id:'test-v961-tofu',label:'Tofu, Natur',need:'350 g',products:[{id:'test-tofu-a',product_name:'TEST Naturtofu',package_quantity:200,package_unit:'g'},{id:'test-tofu-b',product_name:'TEST Naturtofu',package_quantity:400,package_unit:'g'}]}
+  ];
+  let articleTestStateV961={};
+  let articleTestOpenV961=false;
+  function isNewArticlePending(item){
+    return item?.purchase_data?.new_article_pending===true||item?.purchaseData?.new_article_pending===true;
+  }
+  function articleChoices(row){
+    if(row.articleTest)return row.products.map((product,index)=>({product,count:row.id==='test-v961-corn'&&index===1?2:row.id==='test-v961-tofu'&&index===0?2:1,perPack:Number(product.package_quantity),displayUnit:product.package_unit}));
+    const need=row.articleNeed||{label:row.label,missing:cartPlannedQuantity(row),unit:cartPlannedUnit(row),inventory_id:row.foodAction?.stockId};
+    const direct=row.general?.product_id?(state.products||[]).find(p=>String(p.id)===String(row.general.product_id)):null;
+    const matches=shoppingPackChoices(need);
+    // Exact, already resolved inventory IDs are stronger than a family name.
+    const allowed=(need.purchaseInventoryIds||[]).map(String);
+    const exact=need.inventory_id?String(need.inventory_id):null;
+    const compatible=matches.filter(m=>allowed.length?allowed.includes(String(m.product.inventory_id)):exact?String(m.product.inventory_id)===exact:false);
+    if(direct&&!compatible.some(m=>m.product.id===direct.id)){
+      const q=Number(direct.package_quantity);
+      if(q>0&&direct.package_unit===cartPlannedUnit(row))compatible.unshift({product:direct,perPack:q,displayUnit:direct.package_unit,count:Math.max(1,Math.ceil(Number(cartPlannedQuantity(row))/q))});
+    }
+    return compatible.filter(m=>m.product.active!==false);
+  }
+  function articleSelectionPayload(row,choice){
+    if(choice==='new')return {label:row.label,quantity:null,unit:null,productId:null,inventoryId:null,purchaseData:{new_article_pending:true}};
+    const match=articleChoices(row).find(x=>String(x.product.id)===String(choice));
+    if(!match)throw new Error('Produktvorschlag nicht mehr verfügbar. Bitte neu laden.');
+    const product=match.product;
+    return {label:product.product_name||row.label,quantity:match.count*Number(product.package_quantity||match.perPack),unit:product.package_unit||match.displayUnit,productId:product.id,inventoryId:product.inventory_id||null,purchaseData:{article_choice:'known',outer_package_count:match.count}};
+  }
+  function articleChoiceMarkup(row){
+    if(row.blockPurchase||!['now','cart'].includes(row.section)||(!row.articleTest&&row.category!=='Lebensmittel'))return '';
+    const choices=articleChoices(row),first=choices[0];
+    const attr=' data-article-row="'+esc(row.id)+'"';
+    return '<div class="shopping-article-choice-v961" style="display:grid;gap:6px;grid-column:1/-1;margin-top:8px">'
+      +(first?'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="'+esc(first.product.id)+'" style="white-space:normal;min-width:0;padding:8px">✓ Vorschlag übernehmen: '+esc(productLabel(first.product))+' · '+esc(first.count)+' ×</button>':'')
+      +(choices.length>1?'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="known">Anderen bekannten Artikel wählen</button>':'')
+      +'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="new">+ Neuer Artikel · Daten später</button></div>';
+  }
+  function newArticleQueueMarkup(){
+    const cart=(state.substitutions||[]).filter(s=>s.status==='cart'&&isNewArticlePending(s));
+    const purchases=(state.checkoutItems||[]).filter(i=>isNewArticlePending(i)&&!i.inventory_applied_at&&!i.product_id);
+    const reviews=(state.reviews||[]).filter(r=>r.status==='new_product_pending');
+    const entries=[...cart.map(s=>({label:s.original_label,stage:'Im Wagen · Produktdaten offen'})),...purchases.map(i=>({label:i.original_label||i.label,stage:'Kauf vorgemerkt · Bon/Produkt prüfen'})),...reviews.filter(r=>!purchases.some(i=>String(i.id)===String(r.checkout_item_id))).map(r=>({label:r.receipt_label,stage:'Bonposition · Produktdaten offen'}))];
+    if(!entries.length)return '';
+    return '<section class="shopping-section-v643 is-new-article-queue-v961"><header><div><span>PRODUKTSTAMM ERWEITERN</span><small>Offene Artikel · keine automatische Produkt- oder Vorratsbuchung</small></div><strong>'+entries.length+'</strong></header><div class="shopping-list-v643">'+entries.map(i=>'<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(i.label)+'</strong><b>Offen</b></div><div class="shopping-item-meta-v643">'+esc(i.stage)+'</div></article>').join('')+'</div></section>';
+  }
+  function articleTestMarkup(){
+    return '<details class="shopping-section-v643 is-article-test-v961" '+(articleTestOpenV961?'open':'')+'><summary><strong>TESTBEREICH · Artikelauswahl (3)</strong></summary><p>Nur Simulation. Keine echten Käufe, keine Bestands- oder Stammdatenbuchung.</p>'
+      +ARTICLE_TEST_ROWS_V961.map(f=>{const row={...f,articleTest:true,section:'now',category:'Lebensmittel'},selection=articleTestStateV961[f.id];return '<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · '+esc(f.label)+'</strong><b>'+esc(f.need)+'</b></div>'+articleChoiceMarkup(row)+(selection?'<p>'+esc(selection.purchaseData.new_article_pending?'TEST · Produktstammerweiterung offen':'TEST · gewählt: '+selection.label)+'</p>':'')+'</article>';}).join('')
+      +'<button type="button" class="shopping-add-entry-v683" data-article-test-reset>Test zurücksetzen</button></details>';
+  }
   function rowMarkup(row){
     const retailer=shoppingRetailerHint(row);
     const compactDescription=shoppingCompactDescription(row);
@@ -1186,7 +1250,7 @@
       :'';
 
     const substitution=row.substitution
-      ?'<div class="shopping-substitute-v698"><span aria-hidden="true">↳</span><div><small>ERSATZ GEKAUFT</small><strong>'+esc(row.substitution.replacement_label||'Ersatzartikel')+'</strong></div><b>'+esc(fmtQty(row.substitution.replacement_quantity,row.substitution.replacement_unit||''))+'</b></div>'
+      ?'<div class="shopping-substitute-v698"><span aria-hidden="true">↳</span><div><small>'+ (isNewArticlePending(row.substitution)?'NEUER ARTIKEL · DATEN OFFEN':row.substitution.purchase_data?.article_choice==='known'?'PRODUKT GEWÄHLT':'ERSATZ GEKAUFT')+'</small><strong>'+esc(row.substitution.replacement_label||'Ersatzartikel')+'</strong></div><b>'+esc(fmtQty(row.substitution.replacement_quantity,row.substitution.replacement_unit||''))+'</b></div>'
       :'';
 
     const freshnessNote=(row.freshnessIssues||[]).length
@@ -1205,6 +1269,7 @@
       +retailerLine
       +freshnessNote
       +'</div>'
+      +articleChoiceMarkup(row)
       +'<div class="shopping-item-foot-v643"><div class="shopping-badges-v643">'+badges+'</div><div class="shopping-actions-v643">'+postpone+substituteAction+completeAction+skipAction+remove+'</div></div>'
       +'</article>';
   }
@@ -1428,7 +1493,7 @@
   }
 
   function reviewCandidate(review){
-    if(!review)return null;
+    if(!review||review.status==='new_product_pending')return null;
     const direct=review.product_id?(state.products||[]).find(p=>String(p.id)===String(review.product_id)):null;
     if(direct)return direct;
     const checkoutItem=review.checkout_item_id?(state.checkoutItems||[]).find(item=>String(item.id)===String(review.checkout_item_id)):null;
@@ -1807,7 +1872,9 @@
         :'')
       +'</div>'
       +purchasedMarkup()
-      +reviewMarkup();
+      +reviewMarkup()
+      +newArticleQueueMarkup()
+      +articleTestMarkup();
   }
 
   function loadingShell(){
@@ -2111,6 +2178,7 @@
   }
 
   async function saveSubstitution(row,payload){
+    if(row.blockPurchase)throw new Error('Einkauf gesperrt: Bedarf zuerst klären.');
     const {supabase,user}=await currentUser();
     const originalQuantity=cartPlannedQuantity(row);
     const originalUnit=cartPlannedUnit(row);
@@ -2127,7 +2195,7 @@
       replacement_inventory_id:payload.inventoryId||null,
       replacement_product_id:payload.productId||null,
       status:'cart',
-      note:'Anderes Produkt beim Einkauf gewählt.',
+      note:payload.purchaseData?.new_article_pending?'Neuer Artikel · Identität und Kaufmenge später prüfen.':'Produkt beim Einkauf gewählt.',
       purchase_data:payload.purchaseData||{},
       updated_at:new Date().toISOString()
     },{onConflict:'user_id,shopping_key'})
@@ -2146,6 +2214,22 @@
     const result=await supabase.from('shopping_substitutions').delete().eq('id',substitution.id);
     if(result.error)throw result.error;
     if(refresh)await reload({refreshFood:false});
+  }
+
+  async function chooseShoppingArticle(row,choice){
+    const payload=articleSelectionPayload(row,choice);
+    if(row.articleTest){articleTestStateV961[row.id]=payload;articleTestOpenV961=true;render();return;}
+    await saveSubstitution(row,payload);
+  }
+  function openArticlePicker(row){
+    document.getElementById('shoppingArticlePickerV961')?.remove();
+    const modal=document.createElement('div');
+    modal.id='shoppingArticlePickerV961';modal.className='shopping-modal-v643';
+    modal.innerHTML='<div class="shopping-modal-card-v643"><div class="shopping-modal-head-v643"><strong>'+esc(row.label)+'</strong><button type="button" data-article-close>✕</button></div><p>Bekannte passende Produkte</p>'
+      +articleChoices(row).map(choice=>'<button type="button" class="shopping-add-entry-v683" data-article-pick="'+esc(choice.product.id)+'">'+esc(productLabel(choice.product))+' · '+esc(choice.count)+' ×</button>').join('')+'</div>';
+    document.body.appendChild(modal);
+    modal.querySelector('[data-article-close]').onclick=()=>modal.remove();
+    modal.querySelectorAll('[data-article-pick]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await chooseShoppingArticle(row,button.dataset.articlePick);modal.remove();}catch(e){button.disabled=false;alert(e.message||'Auswahl fehlgeschlagen');}});
   }
 
   function openSubstitutionModal(row){
@@ -2241,8 +2325,9 @@
       const originalQuantity=cartPlannedQuantity(row);
       const originalUnit=cartPlannedUnit(row);
       const substitution=row.substitution||null;
-      const plannedQuantity=substitution?.replacement_quantity??originalQuantity;
-      const plannedUnit=substitution?.replacement_unit??originalUnit;
+      const pendingNew=isNewArticlePending(substitution);
+      const plannedQuantity=pendingNew?originalQuantity:(substitution?.replacement_quantity??originalQuantity);
+      const plannedUnit=pendingNew?originalUnit:(substitution?.replacement_unit??originalUnit);
       const replacementProduct=substitution?.replacement_product_id
         ?(state.products||[]).find(p=>String(p.id)===String(substitution.replacement_product_id))
         :null;
@@ -2326,8 +2411,8 @@
         return '<article class="shopping-checkout-item-v678" data-checkout-index="'+index+'" data-shopping-key="'+esc(item.key)+'" data-source="'+esc(item.source)+'" data-inventory-id="'+esc(item.inventoryId||'')+'">'
           +'<div class="shopping-checkout-item-head-v678"><div><small>'+(item.originalLabel?'Ersatz für '+esc(item.originalLabel)+' · ':'')+'Geplant '+esc(fmtQty(item.plannedQuantity,item.plannedUnit||''))+'</small><strong>'+esc(item.label)+'</strong></div>'+(product?'<span>bekannt</span>':'<span>Produkt offen</span>')+'</div>'
           +'<div class="shopping-checkout-fields-v678">'
-          +'<label>Gekauft<input data-checkout-qty type="number" min="0" step="0.01" inputmode="decimal" value="'+esc(item.plannedQuantity??'')+'"></label>'
-          +'<label>Einheit<input data-checkout-unit value="'+esc(item.plannedUnit||'')+'" placeholder="Stück, g, ml …"></label>'
+          +'<label>Gekauft<input data-checkout-qty type="number" min="0" step="0.01" inputmode="decimal" value="'+esc(isNewArticlePending(item)?'':item.plannedQuantity??'')+'" placeholder="'+(isNewArticlePending(item)?'Daten später':'')+'"></label>'
+          +'<label>Einheit<input data-checkout-unit value="'+esc(isNewArticlePending(item)?'':item.plannedUnit||'')+'" placeholder="Stück, g, ml …"></label>'
           +'</div>'
           +(item.substitutionId||item.source==='general'
             ?'<details class="shopping-extra-details-v813" '+(Object.keys(item.purchaseData||{}).length?'open':'')+'><summary>Zusätzliche Mengen & Verpackung</summary>'+shoppingExtraFieldsHtml(item.purchaseData||{})+'</details>'
@@ -2335,7 +2420,7 @@
           +(item.category==='Lebensmittel'
             ?'<div class="shopping-checkout-lots-v678"><div class="shopping-checkout-lots-head-v678"><div><span>PACKUNGEN & MHD</span><small>Jedes MHD ist eine eigene Charge.</small></div><button type="button" data-checkout-add-lot>+ weiteres MHD</button></div>'
               +'<div data-checkout-lots><div class="shopping-checkout-lot-row-v678" data-checkout-lot-row>'
-                +'<label>Packungen<input data-lot-count type="number" min="1" step="1" inputmode="numeric" value="'+esc(item.packageCount||1)+'"></label>'
+                +'<label>Packungen<input data-lot-count type="number" min="1" step="1" inputmode="numeric" value="'+esc(isNewArticlePending(item)?'':item.packageCount||1)+'"></label>'
                 +'<label>MHD<input data-lot-mhd type="date"></label>'
                 +'<button type="button" data-checkout-remove-lot aria-label="MHD-Zeile entfernen">✕</button>'
               +'</div></div></div>'
@@ -2401,8 +2486,10 @@
           const productId=String(node.querySelector('[data-checkout-product]')?.value||'').trim()||null;
           const product=productId?(state.products||[]).find(p=>String(p.id)===productId):null;
           const inventoryId=product?.inventory_id||((base.source==='general'||base.substitutionId)?null:base.inventoryId)||null;
-          if(quantity===null||!Number.isFinite(quantity)||quantity<=0)throw new Error('Bitte für „'+base.label+'“ eine gekaufte Menge größer 0 eintragen.');
-          if(!unit)throw new Error('Bitte für „'+base.label+'“ eine Einheit eintragen.');
+          const deferred=isNewArticlePending(base)&&!productId;
+          if(!deferred&&(quantity===null||!Number.isFinite(quantity)||quantity<=0))throw new Error('Bitte für „'+base.label+'“ eine gekaufte Menge größer 0 eintragen.');
+          if(quantity!==null&&(!Number.isFinite(quantity)||quantity<=0))throw new Error('Ungültige Kaufmenge.');
+          if((!deferred||quantity!==null)&&!unit)throw new Error('Bitte für „'+base.label+'“ eine Einheit eintragen.');
 
           const lots=[...node.querySelectorAll('[data-checkout-lot-row]')].map(lotNode=>{
             const rawCount=String(lotNode.querySelector('[data-lot-count]')?.value||'').trim();
@@ -2497,15 +2584,16 @@
         &&String(a.normalized_label||'')===normalized
         &&String(a.retailer||'').trim().toLocaleLowerCase('de-DE')===String(tx.merchant||'').trim().toLocaleLowerCase('de-DE')
       );
-      const candidateProduct=matchedCheckout?.product_id||alias?.product_id||null;
+      const pendingNew=isNewArticlePending(matchedCheckout)&&!matchedCheckout?.product_id;
+      const candidateProduct=pendingNew?null:(matchedCheckout?.product_id||alias?.product_id||null);
       const row={
         user_id:user.id,finance_item_id:item.id,checkout_id:checkoutId,checkout_item_id:matchedCheckout?.id||null,
         retailer:tx.merchant||'Unbekannter Händler',
         receipt_label:item.item_name,
         normalized_label:normalized,
-        status:'pending',
+        status:pendingNew?'new_product_pending':'pending',
         product_id:candidateProduct,
-        notes:candidateProduct?'Produkt aus Einkauf/Bon-Historie als Vorschlag gefunden.':'Noch keine eindeutige Produktzuordnung.',
+        notes:pendingNew?'Neuer Artikel im Einkauf gewählt · Produktdaten offen.':candidateProduct?'Produkt aus Einkauf/Bon-Historie als Vorschlag gefunden.':'Noch keine eindeutige Produktzuordnung.',
         resolved_at:null,
         updated_at:new Date().toISOString()
       };
@@ -3118,6 +3206,20 @@
       try{await handleTreatAction(key,add?'add':'dismiss',productId);}
       catch(error){button.disabled=false;alert(error?.message||'Genussvorschlag konnte nicht aktualisiert werden.');}
     }));
+    root.querySelectorAll('[data-article-choice]').forEach(button=>button.addEventListener('click',async event=>{
+      event.preventDefault();event.stopPropagation();
+      const id=button.dataset.articleRow;
+      const fixture=ARTICLE_TEST_ROWS_V961.find(f=>f.id===id);
+      const row=fixture?{...fixture,articleTest:true,section:'now',category:'Lebensmittel'}:rowMap.get(id);
+      if(!row)return;
+      const choice=button.dataset.articleChoice;
+      button.disabled=true;
+      try{if(choice==='known')openArticlePicker(row);else await chooseShoppingArticle(row,choice);}
+      catch(e){alert(e.message||'Artikelauswahl fehlgeschlagen');}
+      finally{button.disabled=false;}
+    }));
+    root.querySelector('[data-article-test-reset]')?.addEventListener('click',()=>{articleTestStateV961={};articleTestOpenV961=true;render();});
+    root.querySelector('.is-article-test-v961')?.addEventListener('toggle',event=>{articleTestOpenV961=event.currentTarget.open;});
     root.querySelector('[data-shopping-add]')?.addEventListener('click',openModal);
     root.querySelector('[data-shopping-checkout]')?.addEventListener('click',openCheckoutModal);
     root.querySelectorAll('[data-checkout-attach-receipt]').forEach(button=>button.addEventListener('click',()=>openReceiptAttachModal(button.dataset.checkoutAttachReceipt)));
