@@ -216,6 +216,17 @@ async function check(browser,label,width,height){
     const demoStock=root.locator('.is-stock-review-test-v962');
     await demoStock.waitFor({state:'visible'});
     assert.match(await demoStock.innerText(),/300 g/);
+    // V963: assert geometry, not only that clicks are possible.
+    // The old layout put the review buttons into the 36px cart column.
+    const geometry=await demoStock.locator('.shopping-stock-review-card-v963').evaluate(card=>{
+      const a=card.querySelector('.shopping-stock-review-actions-v960');
+      const rect=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom};};
+      return {card:rect(card),actions:rect(a),meta:rect(card.querySelector('.shopping-item-meta-v643')),buttons:[...a.querySelectorAll('button')].map(rect)};
+    });
+    assert.ok(geometry.actions.w>=geometry.card.w-28,'review actions must span card width');
+    assert.ok(geometry.actions.y>=geometry.meta.bottom-1,'review actions must be below details');
+    assert.ok(geometry.buttons.every(b=>b.w>=80&&b.h>=30&&b.h<=75),'no vertical letter columns');
+    assert.ok(Math.abs(geometry.buttons[0].y-geometry.buttons[1].y)<=1,'review buttons must align horizontally');
     await demoStock.locator('[data-stock-review-action="good"]').click();
     assert.match(await demoStock.innerText(),/Noch gut bestätigt/);
     assert.match(await demoStock.innerText(),/Testbestand: 300 g/);
@@ -247,6 +258,13 @@ async function check(browser,label,width,height){
     // without modifying the fake database or actual cart.
     const demo=root.locator('.is-article-test-v961');
     await demo.locator('summary').click();
+    const choiceGeometry=await demo.locator('.shopping-article-choice-v961').first().evaluate(group=>{
+      const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right};};
+      return {group:rect(group),buttons:[...group.querySelectorAll('button')].map(rect),label:group.querySelector('.shopping-proposal-label-v963')?.textContent};
+    });
+    assert.match(choiceGeometry.label,/TEST Roggenvollkornbrot/);
+    assert.ok(choiceGeometry.buttons.every(b=>b.h<=44&&b.w<choiceGeometry.group.w),'compact intrinsic-width buttons');
+    assert.ok(Math.abs(choiceGeometry.buttons[0].y-choiceGeometry.buttons[1].y)<=1,'choices must share a row');
     await demo.locator('[data-article-row="test-v961-bread"][data-article-choice="test-bread-a"]').click();
     assert.match(await demo.innerText(),/TEST · gewählt: TEST Roggenvollkornbrot/);
     await demo.locator('[data-article-row="test-v961-corn"][data-article-choice="known"]').click();
@@ -269,6 +287,9 @@ async function check(browser,label,width,height){
     assert.equal(saved.replacement_product_id,null);assert.equal(saved.replacement_inventory_id,null);
     assert.equal(saved.replacement_quantity,null);assert.equal(saved.purchase_data.new_article_pending,true);
     assert.equal(await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_items.find(i=>i.id==='deferred-real-test').status),'cart');
+    const cartSection=root.locator('.shopping-section-v643.is-cart');
+    assert.equal(await cartSection.locator('[data-article-choice],[data-shopping-substitute]').count(),0,'no choice or replacement edit in Phase 2');
+    assert.match(await cartSection.innerText(),/NEUER ARTIKEL · DATEN OFFEN/);
     await root.locator('[data-shopping-checkout]').click();
     const purchase=page.locator('#shoppingCheckoutV645 [data-shopping-key="general:deferred-real-test"]');
     await purchase.waitFor({state:'visible'});
@@ -279,6 +300,7 @@ async function check(browser,label,width,height){
     await root.locator('[data-shopping-cart="general:deferred-real-test"]').click();
     await queue.waitFor({state:'hidden',timeout:15000});
     assert.equal(await page.evaluate(()=>window.__treatShoppingFakeDb.shopping_substitutions.length),0);
+    await real.waitFor({state:'visible'});
     // Later shopping dates are collapsed by default. Open the actual
     // date group as a user would, then verify its visible purchase amounts.
     const later=page.locator('#modShoppingV643 details.shopping-date-group-v678');
@@ -375,7 +397,7 @@ async function main(){
     }finally{await chrome.close();}
     if(process.env.SHOPPING_SKIP_WEBKIT!=='1'){
       const wk=await webkit.launch({headless:true});
-      try{await check(wk,'webkit-iphone',390,844);}
+      try{await check(wk,'webkit-iphone',390,844);await check(wk,'webkit-narrow',320,700);}
       finally{await wk.close();}
     }
   }finally{if(server)server.kill('SIGTERM');}

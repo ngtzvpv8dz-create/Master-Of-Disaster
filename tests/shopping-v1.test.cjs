@@ -141,7 +141,7 @@ function decemberModules(){
     seasoningByTaste:f.seasoningByTaste,
     resolveIngredientStock:d=>resolver.resolve({item:{name:d.name,unit:d.unit},inventoryRows:d.inventoryRows,inventoryAliases:d.inventoryAliases})
   };
-  const sh=loadSource('shopping-v678.js','  const api={','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,shoppingPackSuggestion,stockReviewMarkup,articleChoices,articleSelectionPayload,articleChoiceMarkup,newArticleQueueMarkup,articleTestMarkup,checkoutSnapshot,ARTICLE_TEST_ROWS_V961,isNewArticlePending,state}', '',context);
+  const sh=loadSource('shopping-v678.js','  const api={','{buildRows,shoppingCompactDescription,shoppingFamilyLabel,purchasedMarkup,freezerTypeForItem,shoppingPackSuggestion,stockReviewMarkup,articleChoices,articleSelectionPayload,articleChoiceMarkup,newArticleQueueMarkup,articleTestMarkup,checkoutSnapshot,rowMarkup,ARTICLE_TEST_ROWS_V961,isNewArticlePending,state}', '',context);
   return {resolver,f,sh};
 }
 function decemberFixtures(){
@@ -452,4 +452,29 @@ test('V961 isolated test ingredients are never part of real checkout rows',()=>{
   assert.equal(sh.articleSelectionPayload(corn,'test-corn-a').quantity,285);
   assert.equal(sh.articleSelectionPayload(corn,'test-corn-b').quantity,470);
   assert.equal(sh.articleSelectionPayload(corn,'new').quantity,null);
+});
+
+
+test('V963 product selection is compact and exclusively Phase 1, while cart preserves selected product',()=>{
+  const {f,sh}=decemberModules(),d=reviewFixture();
+  connect(sh,d,f.deriveShopping(d));
+  const corn=sh.buildRows().find(r=>/mais/i.test(r.label));
+  assert.ok(corn);
+  const phase1={...corn,section:'now',inCart:false};
+  const markup=sh.rowMarkup(phase1);
+  assert.match(markup,/shopping-proposal-label-v963/);
+  assert.match(markup,/natursüß · 285 g Abtropfgewicht/);
+  assert.match(markup,/data-article-choice="corn-big"/);
+  assert.match(markup,/data-article-choice="known"/);
+  assert.match(markup,/data-article-choice="new"/);
+  assert.doesNotMatch(markup,/shopping-add-entry-v683|data-shopping-substitute=/);
+  const selected={...phase1,section:'cart',inCart:true,substitution:{replacement_label:'Sonnenmais · natursüß · 285 g Abtropfgewicht',replacement_quantity:285,replacement_unit:'g',purchase_data:{article_choice:'known'}}};
+  assert.equal(sh.articleChoiceMarkup(selected),'');
+  const cartMarkup=sh.rowMarkup(selected);
+  assert.match(cartMarkup,/PRODUKT GEWÄHLT/);
+  assert.match(cartMarkup,/data-shopping-cart=/);
+  assert.doesNotMatch(cartMarkup,/data-article-choice=|data-shopping-substitute=/);
+  assert.equal(sh.articleChoiceMarkup({...phase1,section:'later'}),'');
+  assert.equal(sh.articleChoiceMarkup({...phase1,blockPurchase:true}),'');
+  assert.equal(sh.articleChoiceMarkup({...phase1,section:'now',inCart:true}),'');
 });

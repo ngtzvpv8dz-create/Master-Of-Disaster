@@ -1231,14 +1231,18 @@
     const measure=articlePurchaseMeasure(match,row);if(!measure)throw new Error('Kaufmenge nicht eindeutig. Bitte Kaufdetails prüfen.');
     return {label:[product.brand,product.product_name,product.variant].filter(Boolean).join(' · ')||row.label,...measure,productId:product.id,inventoryId:product.inventory_id||null,purchaseData:{article_choice:'known',outer_package_count:match.count,...(match.drainedPack?{nominal_package_g:Number(product.package_quantity),drained_weight_g:match.drainedPack}: {})}};
   }
-  function articleChoiceMarkup(row){
-    if(row.blockPurchase||!['now','cart'].includes(row.section)||(!row.articleTest&&row.category!=='Lebensmittel'))return '';
-    const choices=articleChoices(row),first=choices[0];
+  function articleSelectionEnabled(row){
+    return !row.blockPurchase&&row.section==='now'&&!row.inCart&&(row.articleTest||row.category==='Lebensmittel');
+  }
+  function articleChoiceMarkup(row,choices=null){
+    if(!articleSelectionEnabled(row))return '';
+    const first=(choices||articleChoices(row))[0];
     const attr=' data-article-row="'+esc(row.id)+'"';
-    return '<div class="shopping-article-choice-v961" style="display:grid;gap:6px;grid-column:1/-1;margin-top:8px">'
-      +(first?'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="'+esc(first.product.id)+'" style="white-space:normal;min-width:0;padding:8px">✓ Vorschlag übernehmen: '+esc(productLabel(first.product))+' · '+esc(first.count)+' ×</button>':'')
-      + '<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="known">Anderen bekannten Artikel wählen</button>'
-      +'<button type="button" class="shopping-add-entry-v683"'+attr+' data-article-choice="new">+ Neuer Artikel · Daten später</button></div>';
+    return '<div class="shopping-article-choice-v961 shopping-actions-v643" role="group" aria-label="Artikel auswählen">'
+      +(first?'<span class="shopping-proposal-label-v963">'+esc('Vorschlag: '+first.count+' × '+productLabel(first.product))+'</span>':'')
+      +(first?'<button type="button" class="is-proposal-v963"'+attr+' data-article-choice="'+esc(first.product.id)+'" title="'+esc(productLabel(first.product)+' · '+first.count+' ×')+'" aria-label="'+esc('Vorschlag übernehmen: '+productLabel(first.product)+' · '+first.count+' ×')+'">✓ Vorschlag</button>':'')
+      +'<button type="button"'+attr+' data-article-choice="known" aria-label="Anderen bekannten Artikel wählen">Anderer Artikel</button>'
+      +'<button type="button"'+attr+' data-article-choice="new" aria-label="Neuer Artikel · Daten später">＋ Neu</button></div>';
   }
   function newArticleQueueMarkup(){
     const cartKeys=new Set([...rowMap.values()].filter(r=>r.inCart).map(r=>String(r.key)));
@@ -1252,12 +1256,14 @@
   }
   function articleTestMarkup(){
     return '<details class="shopping-section-v643 is-article-test-v961" '+(articleTestOpenV961?'open':'')+'><summary><strong>TESTBEREICH · Artikelauswahl (3)</strong></summary><p>Nur Simulation. Keine echten Käufe, keine Bestands- oder Stammdatenbuchung.</p>'
-      +ARTICLE_TEST_ROWS_V961.map(f=>{const row={...f,articleTest:true,section:'now',category:'Lebensmittel'},selection=articleTestStateV961[f.id];return '<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · '+esc(f.label)+'</strong><b>'+esc(f.need)+'</b></div>'+articleChoiceMarkup(row)+(selection?'<p>'+esc(selection.purchaseData.new_article_pending?'TEST · Produktstammerweiterung offen':'TEST · gewählt: '+selection.label)+'</p>':'')+'</article>';}).join('')
+      +ARTICLE_TEST_ROWS_V961.map(f=>{const row={...f,articleTest:true,section:'now',category:'Lebensmittel'},selection=articleTestStateV961[f.id];return '<article class="shopping-item-v643 shopping-article-test-card-v963"><div class="shopping-item-main-v643"><strong>TEST · '+esc(f.label)+'</strong><b>'+esc(f.need)+'</b></div>'+articleChoiceMarkup(row)+(selection?'<p class="shopping-article-test-result-v963">'+esc(selection.purchaseData.new_article_pending?'TEST · Produktstammerweiterung offen':'TEST · gewählt: '+selection.label)+'</p>':'')+'</article>';}).join('')
       +'<div class="shopping-review-v644" data-test-new-article-queue><strong>TEST · Produktstamm erweitern</strong>'+ARTICLE_TEST_ROWS_V961.filter(row=>isNewArticlePending(articleTestStateV961[row.id])).map(row=>'<p>TEST · '+esc(row.label)+' · Daten offen</p>').join('')+'</div><button type="button" class="shopping-add-entry-v683" data-article-test-reset>Test zurücksetzen</button></details>';
   }
   function rowMarkup(row){
     const retailer=shoppingRetailerHint(row);
-    const compactDescription=shoppingCompactDescription(row);
+    const choices=articleSelectionEnabled(row)?articleChoices(row):[];
+    const articleChoice=articleChoiceMarkup(row,choices);
+    const compactDescription=shoppingCompactDescription(choices.length?{...row,packHint:''}:row);
     const retailerLine=retailer
       ?'<div class="shopping-retailer-line-v851"><small>HÄNDLER-TIPP</small><span class="shopping-retailer-badge-v851" title="Empfehlung, keine bestätigte Filialverfügbarkeit">'+esc(retailer)+'</span></div>'
       :'';
@@ -1288,7 +1294,7 @@
       ?'<button type="button" class="is-quiet" data-shopping-delete="'+esc(row.id)+'">Entfernen</button>'
       :'';
 
-    const substituteAction=row.section!=='later'&&row.section!=='extra'&&row.section!=='stockup'
+    const substituteAction=row.section==='now'&&!row.inCart&&!articleChoice
       ?'<button type="button" class="'+(row.substitution?'is-substitute-v698':'')+'" data-shopping-substitute="'+esc(row.id)+'">'+(row.substitution?'Ersatz ändern':'Ersatz')+'</button>'
       :'';
 
@@ -1301,7 +1307,7 @@
         +(row.freshnessIssues||[]).map(issue=>'<span>'+esc(issue.message)+'</span>').join('')
         +'</div>'
       :'';
-    return '<article class="shopping-item-v643 '+(row.inCart?'is-cart ':'')+(row.substitution?'has-substitution-v698':'')+'">'
+    return '<article class="shopping-item-v643 '+(row.inCart?'is-cart ':'')+(row.substitution?'has-substitution-v698 ':'')+(articleChoice?'has-article-choice-v963':'')+'">'
       +'<div class="shopping-item-main-v643"><strong>'+esc(row.canonicalLabel||row.label)+'</strong><b>'+esc(row.primary||'')+'</b></div>'
       +substitution
       +'<button type="button" class="shopping-cart-v643 '+(row.inCart?'is-active':'')+'" data-shopping-cart="'+esc(row.id)+'" aria-label="'+(row.inCart?'Aus dem Einkaufswagen':row.blockPurchase?'Kauf zunächst gesperrt':'In den Einkaufswagen')+'" aria-pressed="'+row.inCart+'" '+(row.blockPurchase&&!row.inCart?'disabled title="Zuerst Frische-/Verbrauchsplanung korrigieren"':'')+'>'+cartIcon()+'</button>'
@@ -1312,7 +1318,7 @@
       +retailerLine
       +freshnessNote
       +'</div>'
-      +articleChoiceMarkup(row)
+      +articleChoice
       +'<div class="shopping-item-foot-v643"><div class="shopping-badges-v643">'+badges+'</div><div class="shopping-actions-v643">'+postpone+substituteAction+completeAction+skipAction+remove+'</div></div>'
       +'</article>';
   }
@@ -1329,7 +1335,7 @@
       inventory:[{id:STOCK_REVIEW_TEST_ID_V962,name:'TEST · Testgemüse',unit:'g'}]
     };
     return '<section class="shopping-section-v643 is-stock-review-test-v962"><header><div><span>TEST · VORRAT PRÜFEN</span><small>Fiktiver Vorrat · keine echten Buchungen</small></div><strong>1</strong></header>'
-      +(t.status==='unchecked'?stockReviewMarkup(testData,true):'<div class="shopping-list-v643"><article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>TEST · Testgemüse</strong><b>'+esc(t.status==='good'?'Noch gut bestätigt':'Verderb bestätigt')+'</b></div><div class="shopping-item-meta-v643"><span>Testbestand: '+esc(fmtQty(t.quantity,'g'))+'</span><span>Simulierter Einkaufsbedarf: '+esc(fmtQty(300-t.quantity,'g'))+'</span><span>Nur Test · echter Bestand unverändert.</span></div></article></div>')
+      +(t.status==='unchecked'?stockReviewMarkup(testData,true):'<div class="shopping-list-v643"><article class="shopping-item-v643 shopping-stock-review-card-v963"><div class="shopping-item-main-v643"><strong>TEST · Testgemüse</strong><b>'+esc(t.status==='good'?'Noch gut bestätigt':'Verderb bestätigt')+'</b></div><div class="shopping-item-meta-v643"><span>Testbestand: '+esc(fmtQty(t.quantity,'g'))+'</span><span>Simulierter Einkaufsbedarf: '+esc(fmtQty(300-t.quantity,'g'))+'</span><span>Nur Test · echter Bestand unverändert.</span></div></article></div>')
       +'<button type="button" class="shopping-add-entry-v683" data-stock-review-test-reset>Test zurücksetzen (300 g)</button></section>';
   }
   function stockReviewMarkup(data=state.food,test=false){
@@ -1348,10 +1354,10 @@
         const amount=[qty>0?fmtQty(qty,lot.package_unit):'',opened>0?fmtQty(opened,lot.opened_remaining_unit||lot.package_unit):''].filter(Boolean).join(' + ');
         const disabled=!(lot.updated_at&&stock&&amount)?' disabled':'';
         const attrs=' data-stock-review-lot="'+esc(lot.id)+'" data-stock-review-version="'+esc(lot.updated_at||'')+'"';
-        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px"><button type="button" class="shopping-stock-review-good-v960" style="min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;border:1px solid #388a57;border-radius:10px;background:rgba(38,128,73,.12);color:inherit;font:inherit;padding:8px;cursor:pointer"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-stock-review-discard-v960" style="min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;border:1px solid #a34a4a;border-radius:10px;background:rgba(163,74,74,.12);color:inherit;font:inherit;padding:8px;cursor:pointer"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
+        cards.push('<article class="shopping-item-v643 shopping-stock-review-card-v963"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643 has-stock-lines-v701 has-stock-lines-v755"><span class="shopping-current-stock-v701">'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><span>'+esc((stock?.name||item.label)+' · Charge '+(lot.purchased_on?fmtDate(lot.purchased_on):'Kaufdatum unbekannt')+' · '+amount)+'</span><div class="shopping-warning-v643" role="note"><strong>'+esc(item.date?'Geplante Verwendung ab '+fmtDate(item.date):'Zustand prüfen')+'</strong><span>'+esc(item.message)+'</span></div></div><div class="shopping-stock-review-actions-v960 shopping-actions-v643" role="group" aria-label="Vorrat prüfen"><button type="button" class="shopping-stock-review-good-v960"'+attrs+' data-stock-review-action="good"'+disabled+'>✓ Noch gut</button><button type="button" class="shopping-stock-review-discard-v960"'+attrs+' data-stock-review-action="discard"'+disabled+'>🦠 Hat ein Eigenleben entwickelt</button></div></article>');
       }
       if(!lots.length||item.unresolvedReview){
-        cards.push('<article class="shopping-item-v643"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
+        cards.push('<article class="shopping-item-v643 shopping-stock-review-card-v963"><div class="shopping-item-main-v643"><strong>'+esc(shoppingFamilyLabel(item.label))+'</strong><b>Prüfen</b></div><div class="shopping-item-meta-v643"><span>'+esc('Aktuell im Vorrat '+item.currentStock)+'</span><div class="shopping-warning-v643" role="note"><span>'+esc(item.message)+'</span><span>Keine eindeutige Charge. Bitte Bestand im FOOD-Vorrat abgleichen; kein automatischer Abzug.</span></div></div></article>');
       }
     }
     if(test)return '<div class="shopping-list-v643">'+cards.join('')+'</div>';
@@ -3295,7 +3301,7 @@
       const id=button.dataset.articleRow;
       const fixture=ARTICLE_TEST_ROWS_V961.find(f=>f.id===id);
       const row=fixture?{...fixture,articleTest:true,section:'now',category:'Lebensmittel'}:rowMap.get(id);
-      if(!row)return;
+      if(!row||row.section!=='now'||row.inCart)return;
       const choice=button.dataset.articleChoice;
       const siblings=[...root.querySelectorAll('[data-article-choice]')].filter(b=>b.dataset.articleRow===id);
       siblings.forEach(b=>b.disabled=true);
