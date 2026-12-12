@@ -6559,7 +6559,7 @@
     return result.data;
   }
 
-  function openShoppingReviewDiscard(lotId,expectedUpdatedAt){
+  function openShoppingReviewDiscard(lotId,expectedUpdatedAt,onSaved=null){
     requireFreshLotStock();
     const lot=editableLot(lotId);
     const item=(state?.inventory||[]).find(row=>String(row.id)===String(lot?.inventory_id));
@@ -6577,7 +6577,10 @@
       async form=>{
         const remaining=partial?Number(form.get('remaining')):0;
         if(!Number.isFinite(remaining)||remaining<0||remaining>=quantity)throw new Error('Bitte die tatsächlich noch geeignete Restmenge unter dem bisherigen Bestand eingeben.');
-        return reviewShoppingStockLot(lot.id,expectedUpdatedAt,'discard',remaining);
+        const result=await reviewShoppingStockLot(lot.id,expectedUpdatedAt,'discard',remaining);
+        // Only a committed change refreshes Shopping, not cancelling a modal.
+        try{await onSaved?.();}catch(error){console.error('Einkauf nach Verderbbuchung aktualisieren:',error);alert('Verderb gespeichert. Bitte Einkauf neu laden.');}
+        return result;
       });
     if(modal&&document.body.classList.contains('mod-shopping-v643'))document.body.appendChild(modal);
     return modal||null;
