@@ -34,6 +34,7 @@ const begin=source.indexOf('  function datedProduceShoppingLedger(');
 const end=source.indexOf('\n  function shoppingUsageTimeline(',begin);
 assert(begin>=0 && end>begin, 'shopping computation found');
 const context={
+  fmtQty:(qty,unit)=>String(qty)+' '+unit,
   // Legacy unit-conversion tests deliberately mock shopping windows, with no lot data.
   window:{},
   num(value){const n=Number(value);return Number.isFinite(n)?n:null;},
