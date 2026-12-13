@@ -1260,6 +1260,35 @@
     }
   }
 
+  // Only render explicit measured selections; never infer a piece or a slice
+  // from a pack average or from the current stock. Booking units stay unchanged.
+  function measuredAllocationDetail(part,item){
+    const positive=value=>typeof value==='number'||typeof value==='string'
+      ?Number.isFinite(Number(value))&&Number(value)>0?Number(value):null
+      :null;
+    const index=value=>{
+      const n=positive(value);
+      return Number.isSafeInteger(n)?n:null;
+    };
+    const rawSlices=Array.isArray(part?.selected_slice_numbers)
+      ?part.selected_slice_numbers
+      :part?.slice_number!=null?[part.slice_number]:[];
+    const slices=rawSlices.map(index);
+    if(slices.length&&slices.every(n=>n!==null)&&new Set(slices).size===slices.length){
+      const rawWeights=Array.isArray(part?.individual_slice_weights_g)
+        ?part.individual_slice_weights_g
+        :slices.length===1?[part?.slice_weight_g]:[];
+      const weights=rawWeights.map(positive);
+      const measured=weights.length===slices.length&&weights.every(n=>n!==null);
+      return (slices.length===1?'Scheibe ':'Scheiben ')+slices.map((n,i)=>
+        'Nr. '+n+(measured?' ('+fmtQty(weights[i],'g')+')':'')).join(' + ');
+    }
+    const piece=index(part?.piece_index);
+    if(piece===null)return '';
+    const gross=positive(part?.gross_weight_g)??positive(part?.piece_weight_g);
+    return ingredientName(item)+' Nr. '+piece+(gross===null?'':' · '+fmtQty(gross,'g')+' brutto');
+  }
+
   function manualAllocationForItem(item){
     const raw=Array.isArray(item?.allocation_override)?item.allocation_override:[];
     if(!raw.length)return null;
@@ -1277,9 +1306,10 @@
       const frozen=lot?frozenStorageLocation(lot.storage_location):part?.frozen===true||(stock&&familyRowMode(stock)==='frozen');
       const savedLabel=String(part?.label||'').trim();
       const date=lot?.purchased_on?fmtDate(String(lot.purchased_on).slice(0,10)):'unbekannt';
+      const measuredDetail=measuredAllocationDetail(part,item);
       const label=lot
-        ?familyAllocationProductText(product,stock)+' · '+(frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit)
-        :savedLabel||fallback;
+        ?familyAllocationProductText(product,stock)+(measuredDetail?' · '+measuredDetail:'')+' · '+(frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit)
+        :savedLabel||[fallback,measuredDetail].filter(Boolean).join(' · ');
       return {inventoryId,label,quantity,unit,frozen,lotId,productId,manual:true};
     }).filter(Boolean);
     if(!allocations.length)return null;
