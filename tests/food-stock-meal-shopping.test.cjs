@@ -14,9 +14,9 @@ const window={addEventListener(){}};
 const document={addEventListener(){},documentElement:{},body:{classList:{contains(){return false;}}}};
 new Function('window','document','MutationObserver','Date',
   code.slice(0,cut)+
-  'window.__tests={deriveShopping,familyAllocationForItem,regularShoppingDate,allocationMarkup,recipeNeedPreview,setState:v=>{state=v;plannedAllocationCacheState=null;plannedAllocationCache=null;}};})();'
+  'window.__tests={deriveShopping,familyAllocationForItem,regularShoppingDate,allocationMarkup,recipeNeedPreview,manualAllocationForItem,ingredientListMarkup,setState:v=>{state=v;plannedAllocationCacheState=null;plannedAllocationCache=null;}};})();'
 )(window,document,class{},FixedDate);
-const {deriveShopping,familyAllocationForItem,regularShoppingDate,allocationMarkup,recipeNeedPreview,setState}=window.__tests;
+const {deriveShopping,familyAllocationForItem,regularShoppingDate,allocationMarkup,recipeNeedPreview,manualAllocationForItem,ingredientListMarkup,setState}=window.__tests;
 const stock=(id,name,family,quantity)=>({id,name,family_name:family,quantity,unit:'g',is_active:true});
 const ingredient=(name,quantity,inventory_id=null)=>({name,quantity,unit:'g',inventory_id});
 const meal=(date,items,type='dinner')=>({id:date+'-'+type,meal_date:date,meal_type:type,status:'planned',ingredients:items});
@@ -233,4 +233,54 @@ test('Frozen chicken dumplings are separable pieces, not a solid meat block',()=
   assert.equal(result.allocations[0].lotId,'pack');
   assert.equal(result.allocations[0].frozen,true);
   assert.equal(dumplings.quantity,300);
+});
+
+test('Measured allocation UI preserves explicit pieces and slices even with known lots (V965)',()=>{
+  const inventory=[
+    {id:'a',name:'Pink Lady',family_name:'Apfel',quantity:2,unit:'Stück',is_active:true},
+    {id:'b',name:'Roggen-Vollkornbrot',family_name:'Vollkornbrot',quantity:510,unit:'g',is_active:true}
+  ];
+  const lots=[
+    {id:'la',inventory_id:'a',product_id:'pa',purchased_on:'2026-12-12',package_quantity:2,package_unit:'Stück',unopened_packages:1},
+    {id:'lb',inventory_id:'b',product_id:'pb',purchased_on:'2026-12-12',package_quantity:510,package_unit:'g',opened_remaining_quantity:510,opened_remaining_unit:'g'}
+  ];
+  const products=[{id:'pa',product_name:'Pink Lady'},{id:'pb',product_name:'Roggen-Vollkornbrot',brand:'Gräfschafter'}];
+  const a={id:'ia',name:'Apfel',quantity:1,unit:'Stück',allocation_override:[
+    {inventory_id:'a',lot_id:'la',product_id:'pa',quantity:1,unit:'Stück',piece_id:'piece-a',piece_index:1,gross_weight_g:225,piece_weight_g:225,label:'Pink Lady · Apfel Nr. 1 · 225 g brutto · ganz'}
+  ]};
+  const b={id:'ib',name:'Vollkornbrot',label:'2 Scheiben Vollkornbrot · 114 g',quantity:114,unit:'g',allocation_override:[
+    {inventory_id:'b',lot_id:'lb',product_id:'pb',quantity:114,unit:'g',selected_slice_numbers:[1,2],individual_slice_weights_g:[57,57]}
+  ]};
+  const before=JSON.stringify({inventory,lots,products,a,b});
+  setState({inventory,lots,products,freezer:[],meals:[]});
+  const apple=manualAllocationForItem(a).allocations[0];
+  const bread=manualAllocationForItem(b).allocations[0];
+  assert.match(apple.label,/Pink Lady · Apfel Nr\. 1 · 225 g brutto/);
+  assert.match(bread.label,/Gräfschafter Roggen-Vollkornbrot · Scheiben Nr\. 1 \(57 g\) \+ Nr\. 2 \(57 g\)/);
+  assert.match(apple.label,/Kauf 12\.12\.2026/);
+  assert.match(bread.label,/Kauf 12\.12\.2026/);
+  assert.equal(apple.quantity,1);
+  assert.equal(apple.unit,'Stück');
+  assert.equal(bread.quantity,114);
+  assert.equal(bread.unit,'g');
+  const html=ingredientListMarkup([a,b]);
+  assert.match(html,/Apfel Nr\. 1 · 225 g brutto/);
+  assert.match(html,/Scheiben Nr\. 1 \(57 g\) \+ Nr\. 2 \(57 g\)/);
+  assert.match(html,/>2 Scheiben<\/b>/);
+  assert.equal(JSON.stringify({inventory,lots,products,a,b}),before);
+  // No guessed weights, including ordinary lots and incomplete legacy metadata.
+  const plain={...b,allocation_override:[{inventory_id:'b',lot_id:'lb',quantity:114,unit:'g'}]};
+  assert.doesNotMatch(manualAllocationForItem(plain).allocations[0].label,/Nr\./);
+  const incomplete={...b,allocation_override:[{...b.allocation_override[0],individual_slice_weights_g:[57]}]};
+  assert.match(manualAllocationForItem(incomplete).allocations[0].label,/Scheiben Nr\. 1 \+ Nr\. 2/);
+  assert.doesNotMatch(manualAllocationForItem(incomplete).allocations[0].label,/\(57 g\)/);
+  const legacy={...b,quantity:59,allocation_override:[{inventory_id:'b',lot_id:'lb',quantity:59,unit:'g',slice_number:3,slice_weight_g:59}]};
+  assert.match(manualAllocationForItem(legacy).allocations[0].label,/Scheibe Nr\. 3 \(59 g\)/);
+  const next={...a,allocation_override:[{...a.allocation_override[0],piece_index:2,gross_weight_g:234,piece_weight_g:234}]};
+  assert.match(manualAllocationForItem(next).allocations[0].label,/Apfel Nr\. 2 · 234 g brutto/);
+  const partial={...a,quantity:37,unit:'g',name:'Gurke',allocation_override:[{...a.allocation_override[0],piece_index:3,gross_weight_g:500,quantity:37,unit:'g'}]};
+  assert.match(manualAllocationForItem(partial).allocations[0].label,/Gurke Nr\. 3 · 500 g brutto/);
+  assert.equal(manualAllocationForItem(partial).allocations[0].quantity,37);
+  setState({inventory,lots:[],products,freezer:[],meals:[]});
+  assert.equal(manualAllocationForItem(a).allocations[0].label,a.allocation_override[0].label);
 });
