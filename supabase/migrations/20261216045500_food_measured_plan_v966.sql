@@ -267,27 +267,27 @@ begin
     picked:=null; result_unit:=null;
     -- The current booking RPC requires a common stock unit. Never mix g and
     -- Stück in an override. Prefer the group that has enough compatible pieces.
-    for p in select c.stock_unit u,min(c.purchased_on) first_date
+    for p in select c.stock_unit u,min(c.purchased_on) first_date,min(case when target_g is not null then abs(c.weight_g-target_g) else 0 end) best_distance
       from pg_temp.food_v966_candidates c
       where not c.reserved and (c.purchased_on is null or c.purchased_on<=r.meal_date)
         and (c.hard_end is null or c.hard_end>=r.meal_date)
         and (case when is_bread then c.kind='bread_slice' else c.kind<>'bread_slice' end)
-        and (lower(req_unit)<>'g' or abs(c.weight_g-target_g)<0.000001)
+        and (target_g is null or abs(c.weight_g-target_g)<0.000001 or (lower(req_unit)='stück' and c.weight_g between target_g*0.75 and target_g*1.25))
         and public.food_allocation_source_compatible_v1(r.name,req_label,r.inventory_id,r.explicit_stock_selection,c.inventory_id,c.stock_name,c.family_name)
       group by c.stock_unit having count(*)>=n
-      order by min(c.purchased_on) nulls last,c.stock_unit
+      order by min(case when target_g is not null then abs(c.weight_g-target_g) else 0 end),min(c.purchased_on) nulls last,c.stock_unit
     loop
       result_unit:=p.u;
       select array_agg(q.piece_id order by q.ord) into picked from (
-        select c.piece_id,row_number() over(order by c.opened desc,c.best_before nulls last,c.purchased_on nulls last,
-          case when target_g is not null then abs(c.weight_g-target_g) else 0 end,c.piece_index,c.piece_id) ord
+        select c.piece_id,row_number() over(order by case when target_g is not null then abs(c.weight_g-target_g) else 0 end,
+          c.opened desc,c.best_before nulls last,c.purchased_on nulls last,c.piece_index,c.piece_id) ord
         from pg_temp.food_v966_candidates c where not c.reserved and c.stock_unit=result_unit
           and (c.purchased_on is null or c.purchased_on<=r.meal_date) and (c.hard_end is null or c.hard_end>=r.meal_date)
           and (case when is_bread then c.kind='bread_slice' else c.kind<>'bread_slice' end)
-          and (lower(req_unit)<>'g' or abs(c.weight_g-target_g)<0.000001)
+          and (target_g is null or abs(c.weight_g-target_g)<0.000001 or (lower(req_unit)='stück' and c.weight_g between target_g*0.75 and target_g*1.25))
           and public.food_allocation_source_compatible_v1(r.name,req_label,r.inventory_id,r.explicit_stock_selection,c.inventory_id,c.stock_name,c.family_name)
-        order by c.opened desc,c.best_before nulls last,c.purchased_on nulls last,
-          case when target_g is not null then abs(c.weight_g-target_g) else 0 end,c.piece_index,c.piece_id limit n
+        order by case when target_g is not null then abs(c.weight_g-target_g) else 0 end,
+          c.opened desc,c.best_before nulls last,c.purchased_on nulls last,c.piece_index,c.piece_id limit n
       ) q;
       exit when cardinality(picked)=n;
     end loop;
