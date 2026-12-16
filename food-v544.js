@@ -32,7 +32,7 @@
   const SESSION_TIMEOUT_MS=5000;
   // The outer deadline must exceed session + longest bounded source deadline.
   const FOOD_LOAD_TIMEOUT_MS=SESSION_TIMEOUT_MS+LONG_REQUEST_TIMEOUT_MS+5000;
-  const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays'];
+  const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays','pieces'];
   let sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
   let cloudIssues=[];
   const cardArcs=new Map();
@@ -821,6 +821,16 @@
     const user=session?.data?.session?.user;
     if(session?.error||!user?.id)return unavailableSnapshot('Cloud-Sitzung ist nicht verfügbar.');
 
+    // V966: only the authenticated, transactionally locked server planner
+    // writes concrete reservations. Read meals AFTER it, so UI and shopping
+    // see identical measured sources. An unavailable RPC must not hide data.
+    let measuredPlanError=null;
+    if(typeof supabase.rpc==='function'){
+      try{
+        const result=await withTimeout(supabase.rpc('food_assign_measured_plan_v1'),'Einzelstückplanung',REQUEST_TIMEOUT_MS);
+        if(result?.error)measuredPlanError=result.error;
+      }catch(error){measuredPlanError=error;}
+    }
     const results=await Promise.all([
       safeQuery('Mahlzeiten',supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,note,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,prepared_at,inventory_booked_at,prepared_sources_snapshot,calories_kcal_per_serving_override,rating,rating_updated_at,rating_note,cooking_instructions_override,food_meal_ingredients(id,name,label,quantity,unit,quantity_confirmed,sort_order,inventory_id,thaw_started_at,allocation_override,eaten_only_extra,explicit_stock_selection)').lte('meal_date',planningHorizonIso()).order('meal_date').order('sort_order')),
       safeQuery('Vorrat',supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_group_label,catalog_variant_label,quantity,unit,quantity_label,forecast_label,tone,note,sort_order,is_active,opened,use_priority,pending_weighing,shopping_excluded').order('sort_order')),
@@ -839,10 +849,12 @@
       safeQuery('Zubereitungs-Checkliste',loadPrepChecks(supabase),LONG_REQUEST_TIMEOUT_MS),
       safeQuery('Zutatenvorlieben',supabase.from('food_ingredient_preferences').select('id,ingredient_name,preference,note').eq('is_current_selection',true).order('ingredient_name'),LONG_REQUEST_TIMEOUT_MS),
       safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date'))
+      safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date')),
+      safeQuery('Gewogene Einzelstücke',supabase.from('food_inventory_pieces').select('id,inventory_id,lot_id,piece_index,produce_kind,weight_g,remaining_weight_g,status,weight_source').eq('status','whole').gt('remaining_weight_g',0).order('id'))
     ]);
 
     cloudIssues=[];
+    if(measuredPlanError)cloudIssues.push('Einzelstückplanung: '+(measuredPlanError.message||'Automatische Zuordnung nicht verfügbar'));
     function take(key,index,transform){
       const result=results[index];
       if(!result?.error){
@@ -872,7 +884,8 @@
       prepChecks:take('prepChecks',14,rows=>rows),
       preferences:take('preferences',15,rows=>rows),
       ingredientIdentities:take('ingredientIdentities',16,rows=>rows),
-      extraShoppingDays:take('extraShoppingDays',17,rows=>rows)
+      extraShoppingDays:take('extraShoppingDays',17,rows=>rows),
+      pieces:take('pieces',18,rows=>rows)
     };
   }
 
@@ -3728,7 +3741,96 @@
     return {supplied,shortageDate,missingUses,reviewUses};
   }
 
+  // V966: shopping counts physical whole fruits/slices, but only from a
+  // reconciled measured ledger. The original inventory and recipe weights
+  // stay untouched. Do not mix count and gram demands in independent ledgers.
+  function measuredShoppingProjection(data){
+    const inventory=data.inventory||[],lots=data.lots||[],pieces=data.pieces||[];
+    if(!pieces.length||!window.__modFoodStockResolverV746?.resolve)return data;
+    const familyKey=s=>String(s.family_name||s.name||'').trim().toLocaleLowerCase('de-DE');
+    const bread=new Set(['vollkornbrot','toastbrot, vollkorn']);
+    const fruits=new Set(['apfel','birne','kiwi','banane','avocado','mango','orange','zitrone','limette','mandarinen/clementinen','mandarine','clementine','kaki','granatapfel']);
+    const ledger=new Map(),groups=new Map();
+    const mass=l=>(Number(l.unopened_packages)||0)*(Number(l.package_quantity)||0)+(Number(l.opened_remaining_quantity)||0);
+    for(const stock of inventory){
+      const family=familyKey(stock);
+      if(stock.is_active===false||stock.pending_weighing||stock.unit!=='g'||!(Number(stock.quantity)>0)||(!bread.has(family)&&!fruits.has(family)))continue;
+      const active=lots.filter(l=>String(l.inventory_id)===String(stock.id)&&mass(l)>0);
+      if(!active.length)continue;
+      const entries=[];
+      for(const lot of active){
+        if((Number(lot.unopened_packages)>0&&lot.package_unit!=='g')||(Number(lot.opened_remaining_quantity)>0&&lot.opened_remaining_unit!=='g'))break;
+        const rows=pieces.filter(p=>String(p.inventory_id)===String(stock.id)&&String(p.lot_id)===String(lot.id)&&Number(p.remaining_weight_g)>0);
+        if(!rows.length||rows.some(p=>p.status!=='whole'||!['user_scale','store_scale'].includes(p.weight_source)||
+          Number(p.weight_g)!==Number(p.remaining_weight_g)||!(Number(p.weight_g)>0)||(bread.has(family)?p.produce_kind!=='bread_slice':p.produce_kind==='bread_slice'))
+          ||new Set(rows.map(p=>String(p.id))).size!==rows.length
+          ||Math.abs(rows.reduce((n,p)=>n+Number(p.weight_g),0)-mass(lot))>1e-6)break;
+        entries.push({lot,rows});
+      }
+      if(entries.length!==active.length||Math.abs(active.reduce((n,l)=>n+mass(l),0)-Number(stock.quantity))>1e-6)continue;
+      const count=entries.reduce((n,e)=>n+e.rows.length,0);
+      const group=groups.get(family)||new Set();group.add(String(stock.id));groups.set(family,group);
+      ledger.set(String(stock.id),{stock,family,unit:bread.has(family)?'Scheiben':'Stück',count,entries});
+    }
+    if(!ledger.size)return data;
+    const blocked=new Set(),itemPlans=new Map();
+    const resolver=window.__modFoodStockResolverV746;
+    const planned=(data.meals||[]).filter(m=>normalizedStatus(m.status)==='planned'&&!m.inventory_booked_at);
+    for(const meal of planned){
+      for(const item of meal.ingredients||[]){
+        if((meal.leftover_id||meal.source_meal_id)&&item.eaten_only_extra!==true)continue;
+        if(item.unit!=='g'||!(Number(item.quantity)>0))continue;
+        const parts=Array.isArray(item.allocation_override)?item.allocation_override:[];
+        const info=resolver.resolve({item,inventoryRows:inventory,inventoryAliases:data.aliases||[]});
+        const resolved=[...(info.rows||[]),...(info.stock?[info.stock]:[])];
+        const families=new Set(resolved.map(familyKey).filter(f=>groups.has(f)));
+        for(const part of parts){const e=ledger.get(String(part.inventory_id));if(e)families.add(e.family);}
+        if(!families.size)continue;
+        let qty=0,convertedUnit=null,valid=parts.length>0,usedGrams=0;
+        const seen=new Set(),converted=[];
+        for(const part of parts){
+          const e=ledger.get(String(part.inventory_id));
+          if(!e||part.unit!=='g'||(convertedUnit&&convertedUnit!==e.unit)){valid=false;break;}
+          const entry=e.entries.find(x=>String(x.lot.id)===String(part.lot_id));
+          if(!entry){valid=false;break;}
+          const matches=part.piece_id?entry.rows.filter(p=>String(p.id)===String(part.piece_id)):
+            Array.isArray(part.selected_slice_numbers)?entry.rows.filter(p=>part.selected_slice_numbers.map(Number).includes(Number(p.piece_index))):[];
+          const grams=matches.reduce((n,p)=>n+Number(p.weight_g),0);
+          if(!matches.length||matches.some(p=>seen.has(String(p.id)))||Math.abs(grams-Number(part.quantity))>1e-6){valid=false;break;}
+          for(const p of matches)seen.add(String(p.id));
+          qty+=matches.length;usedGrams+=grams;convertedUnit=e.unit;
+          converted.push({...part,unit:e.unit,quantity:matches.length});
+        }
+        if(!valid||Math.abs(usedGrams-Number(item.quantity))>1e-6){
+          for(const family of families)blocked.add(family);
+        }else itemPlans.set(item,{families,unit:convertedUnit,quantity:qty,allocation_override:converted});
+      }
+    }
+    const convertedIds=new Set([...ledger].filter(([,e])=>!blocked.has(e.family)).map(([id])=>id));
+    if(!convertedIds.size)return data;
+    const projectedLots=new Map();
+    for(const id of convertedIds){
+      const e=ledger.get(id);
+      for(const {lot,rows} of e.entries){
+        // A projected count ledger is for shopping only, not stock booking.
+        projectedLots.set(String(lot.id),{...lot,package_unit:e.unit,package_quantity:rows.length,
+          unopened_packages:Number(lot.opened_remaining_quantity)>0?0:1,
+          opened_remaining_quantity:Number(lot.opened_remaining_quantity)>0?rows.length:0,
+          opened_remaining_unit:e.unit});
+      }
+    }
+    return {...data,
+      inventory:inventory.map(stock=>convertedIds.has(String(stock.id))?{...stock,quantity:ledger.get(String(stock.id)).count,unit:ledger.get(String(stock.id)).unit}:stock),
+      lots:lots.map(lot=>projectedLots.get(String(lot.id))||lot),
+      meals:(data.meals||[]).map(meal=>({...meal,ingredients:(meal.ingredients||[]).map(item=>{
+        const plan=itemPlans.get(item);
+        return plan&&[...plan.families].every(f=>!blocked.has(f))?{...item,quantity:plan.quantity,unit:plan.unit,allocation_override:plan.allocation_override}:item;
+      })}))
+    };
+  }
+
   function deriveShopping(data,stockReviews=[]){
+    data=measuredShoppingProjection(data);
     const needs=new Map(), presenceNeeds=new Map();
     const plannedCartKeys=new Set([...(data.cart||[]).map(row=>String(row.shopping_key||'')),...(data.pendingShoppingKeys||[]).map(String)]);
     const realInventory=(data.inventory||[]).filter(row=>row.is_active!==false);
@@ -3804,7 +3906,12 @@
         const requestedProduce=window.ModFoodFreshnessV913?.classify?.({name:shoppingName});
         const unrelatedProduceFamily=['fruit','vegetable'].includes(requestedProduce)&&resolvedFamily?.family
           &&window.ModFoodFreshnessV913?.classify?.({name:resolvedFamily.familyName})!==requestedProduce;
-        const sharedFamily=isIsoclearFamily
+        // Exact frozen Hähnchen reservations and generic Hähnchen uses
+        // share one ledger when there is exactly one compatible stock.
+        const singleChicken=normalizedIngredient(shoppingName,shoppingUnit)==='hähnchenbrustfilet'
+          &&realInventory.filter(row=>normalizedIngredient(row.family_name||row.name,row.unit)==='hähnchenbrustfilet').length===1
+          &&(!item.inventory_id||normalizedIngredient(linkedStock?.family_name||linkedStock?.name,linkedStock?.unit)==='hähnchenbrustfilet');
+        const sharedFamily=singleChicken?'Hähnchenbrustfilet':isIsoclearFamily
           ?linkedStock.family_name
           :resolvedFamily?.family&&!unrelatedProduceFamily?resolvedFamily.familyName:null;
         const stockId=sharedFamily?null:(explicitName?resolvedFamily.stock?.id||null:item.inventory_id||null);
@@ -4009,7 +4116,13 @@
       let reservedTotal=0;
       if(!datedLedger&&!covered){
         for(const portion of data.freezer||[]){
-          const ingredientId=String(portion.meal_ingredient_id||'');
+          let ingredientId=String(portion.meal_ingredient_id||'');
+          // A physically confirmed whole freezer portion earmarked for a
+          // date is reserved if that date identifies one unique matching use.
+          if(!ingredientId&&portion.needed_on){
+            const matches=[...ingredientUses.values()].filter(u=>u.date===portion.needed_on);
+            if(matches.length===1)ingredientId=String(matches[0].ingredientId);
+          }
           const use=ingredientUses.get(ingredientId);
           const lotId=String(portion.frozen_lot_id||'');
           if(!use||!lotId||countedLots.has(lotId)||!matchingStocks.has(String(portion.inventory_id))||
@@ -4098,7 +4211,9 @@
           projectedBeforeWindow,
           missing:purchaseMissing,
           label:stockInfo.family?need.label:(stock?.name||need.label),
-          unitMismatch:stockInfo.unitMismatch,
+          // A zero gram balance is a genuine count shortage, not an
+          // unresolved conversion of existing stock.
+          unitMismatch:stockInfo.unitMismatch&&physicalRows.some(row=>Number(row.quantity)>0),
           convertedStock:stockInfo.converted,
           stockUnverified:stockUnverified&&!(Number(stockInfo.available)>0),
           perishableUnverified:Boolean(plannedCoverage?.some(row=>row.uncertain&&row.supplied+1e-8<row.requested)),
