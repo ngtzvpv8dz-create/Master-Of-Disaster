@@ -12,7 +12,7 @@ declare
   result_parts jsonb; result_qty numeric; result_unit text; result_label text;
   picked uuid[]; chosen_count integer; assigned integer:=0; imported integer:=0;
   normalized integer:=0; unresolved integer:=0;
-  is_bread boolean; target_g numeric; lot_qty numeric; measured_qty numeric;
+  is_bread boolean; target_g numeric; lot_qty numeric; measured_qty numeric; remaining_numbers jsonb;
 begin
   if owner_id is null then raise exception 'Nicht angemeldet'; end if;
   -- Serialize automatic planning for this owner; actual stock updates use row locks.
@@ -52,16 +52,43 @@ begin
          or coalesce(s->>'gross_weight_g','') !~ '^[0-9]+(\.[0-9]+)?$')
       or exists(select 1 from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') s
         where s !~ '^[1-9][0-9]*$') then continue; end if;
+    -- Old clients reduced grams but did not remove the consumed slice number.
+    -- Recover only from a completed ingredient's matching, verified lot evidence.
+    with consumed_parts as (
+      select i.id ingredient_id,a.value part
+      from public.food_meal_ingredients i join public.food_meals m on m.id=i.meal_id
+      cross join lateral jsonb_array_elements(case when jsonb_typeof(i.allocation_override)='array'
+        then i.allocation_override else '[]'::jsonb end) a
+      where i.user_id=owner_id and m.user_id=owner_id and m.status='completed'
+        and m.inventory_booked_at is not null and a.value->>'lot_id'=l.id::text
+    ), verified as (
+      select cp.ingredient_id from consumed_parts cp
+      group by cp.ingredient_id
+      having bool_and(cp.part->>'unit'='g' and jsonb_typeof(cp.part->'selected_slice_numbers')='array')
+        and abs(sum((cp.part->>'quantity')::numeric)-coalesce((
+          select sum((j->>'quantity')::numeric)
+          from public.food_meal_consumption_evidence e
+          cross join lateral jsonb_array_elements(e.lot_sources) j
+          where e.user_id=owner_id and e.ingredient_id=cp.ingredient_id
+            and j->>'lot_id'=l.id::text and j->>'unit'='g'
+        ),0))<0.000001
+    ), consumed_numbers as (
+      select distinct v from consumed_parts cp join verified using(ingredient_id)
+      cross join lateral jsonb_array_elements_text(cp.part->'selected_slice_numbers') v
+    )
+    select coalesce(jsonb_agg(v::integer order by v::integer),'[]'::jsonb) into remaining_numbers
+      from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') v
+      where not exists(select 1 from consumed_numbers c where c.v=v);
     select count(*),coalesce(sum((s->>'gross_weight_g')::numeric),0) into n,measured_qty
       from jsonb_array_elements(l.batch_data->'numbered_slices') s
       where (s->>'slice_number')::integer in
-        (select v::integer from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') v)
+        (select v::integer from jsonb_array_elements_text(remaining_numbers) v)
         and (s->>'gross_weight_g')::numeric>0;
-    if n<>jsonb_array_length(l.batch_data->'remaining_slice_numbers')
-      or n<>(select count(distinct v) from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') v)
+    if n<>jsonb_array_length(remaining_numbers)
+      or n<>(select count(distinct v) from jsonb_array_elements_text(remaining_numbers) v)
       or n<>(select count(distinct (s->>'slice_number')::integer)
         from jsonb_array_elements(l.batch_data->'numbered_slices') s
-        where (s->>'slice_number')::integer in (select v::integer from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') v))
+        where (s->>'slice_number')::integer in (select v::integer from jsonb_array_elements_text(remaining_numbers) v))
       or abs(measured_qty-lot_qty)>0.000001 then continue; end if;
     insert into public.food_inventory_pieces(user_id,inventory_id,lot_id,piece_index,produce_kind,color,
       weight_g,status,remaining_weight_g,weight_source,measured_on,note)
@@ -69,7 +96,9 @@ begin
       (s->>'gross_weight_g')::numeric,'whole',(s->>'gross_weight_g')::numeric,'user_scale',
       (l.batch_data->>'measurement_date')::date,'V966: verified numbered_slices from existing measured lot'
     from jsonb_array_elements(l.batch_data->'numbered_slices') s
-    where (s->>'slice_number')::integer in (select v::integer from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') v);
+    where (s->>'slice_number')::integer in (select v::integer from jsonb_array_elements_text(remaining_numbers) v);
+    update public.food_inventory_lots set batch_data=jsonb_set(batch_data,'{remaining_slice_numbers}',remaining_numbers,true)
+      where id=l.id and user_id=owner_id and batch_data->'remaining_slice_numbers' is distinct from remaining_numbers;
     imported:=imported+n;
   end loop;
 
