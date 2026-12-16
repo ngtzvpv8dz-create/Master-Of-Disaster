@@ -31,7 +31,7 @@
   const LONG_REQUEST_TIMEOUT_MS=25000;
   const SESSION_TIMEOUT_MS=5000;
   // The outer deadline must exceed session + longest bounded source deadline.
-  const FOOD_LOAD_TIMEOUT_MS=SESSION_TIMEOUT_MS+LONG_REQUEST_TIMEOUT_MS+5000;
+  const FOOD_LOAD_TIMEOUT_MS=SESSION_TIMEOUT_MS+REQUEST_TIMEOUT_MS+LONG_REQUEST_TIMEOUT_MS+5000;
   const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays','pieces'];
   let sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
   let cloudIssues=[];
@@ -357,6 +357,34 @@
   const ingredientQuantityForDisplay=item=>{
     if(seasoningByTaste(item)||String(item?.unit||'').toLocaleLowerCase('de-DE')==='nach belieben')return '';
     const stored=fmtQty(item?.quantity,item?.unit);
+    // Exact measured allocations retain the requested whole-unit count in the
+    // main row even when the booking unit is grams. No inferred averages.
+    if(String(item?.unit||'').trim().toLowerCase()==='g'&&Number(item.quantity)>0){
+      const parts=Array.isArray(item.allocation_override)?item.allocation_override:[];
+      const isBread=/(brot|toast)/i.test(String(item.name||''));
+      const isFruit=/^(apfel|äpfel|birne|kiwi|banane|avocado|mango|orange|zitrone|limette|mandarine|clementine|mandarinen\/clementinen|kaki|granatapfel|süßkartoffeln)$/i.test(String(item.name||''));
+      let count=0,total=0,valid=parts.length>0&&(isBread||isFruit);
+      const ids=new Set();
+      for(const part of parts){
+        if(!valid)break;
+        const grams=Number(part.quantity);
+        if(part.unit!=='g'||!(grams>0)){valid=false;break;}
+        if(isBread){
+          const numbers=part.selected_slice_numbers,weights=part.individual_slice_weights_g;
+          if(!Array.isArray(numbers)||!Array.isArray(weights)||!numbers.length||numbers.length!==weights.length||
+            weights.some(w=>!(Number(w)>0))||Math.abs(weights.reduce((a,w)=>a+Number(w),0)-grams)>1e-6||
+            numbers.some(n=>!Number.isInteger(Number(n))||Number(n)<1)){valid=false;break;}
+          for(const n of numbers){const k=String(part.lot_id)+':'+n;if(ids.has(k)){valid=false;break;}ids.add(k);}
+          count+=numbers.length;
+        }else{
+          if(!part.piece_id||ids.has(String(part.piece_id))||Math.abs(Number(part.gross_weight_g)-grams)>1e-6){valid=false;break;}
+          ids.add(String(part.piece_id));count++;
+        }
+        total+=grams;
+      }
+      if(valid&&count>0&&Math.abs(total-Number(item.quantity))<1e-6)
+        return count+' '+(isBread?(count===1?'Scheibe':'Scheiben'):'Stück');
+    }
     const soyGrams=soySauceScaleGrams(item);
     if(soyGrams!==null)return fmtQty(soyGrams,'g');
     if(String(item?.unit||'').trim().toLowerCase()!=='g')return stored;
@@ -1425,7 +1453,13 @@
 
     const generic=familyText(ingredientName(item));
     const needed=Math.max(0,Number(item?.quantity)||0);
-    const sourceEditAllowed=Boolean(editable)&&!pending.length&&missing<=0.0001;
+    // Generic quantity edits must not turn a selected whole physical piece
+    // into an arbitrary partial weight or discard its persistent identity.
+    const measuredWholeSelection=(item?.allocation_override||[]).some(part=>
+      part?.auto_measured_v1===true||Array.isArray(part?.selected_slice_numbers)
+      ||(part?.piece_id&&Number(part.gross_weight_g)>0&&
+        (part.unit==='Stück'||Math.abs(Number(part.quantity)-Number(part.gross_weight_g))<1e-6)));
+    const sourceEditAllowed=Boolean(editable)&&!pending.length&&missing<=0.0001&&!measuredWholeSelection;
     const singleComplete=!pending.length&&parts.length===1&&missing<=0.0001&&Math.abs((Number(parts[0]?.quantity)||0)-needed)<=0.0001;
     const thawing=Boolean(item?.thaw_started_at);
     let html='<div class="food-ingredient-allocation-v712">';
