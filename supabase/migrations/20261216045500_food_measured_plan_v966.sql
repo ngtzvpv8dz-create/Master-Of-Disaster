@@ -76,9 +76,9 @@ begin
       select distinct v from consumed_parts cp join verified using(ingredient_id)
       cross join lateral jsonb_array_elements_text(cp.part->'selected_slice_numbers') v
     )
-    select coalesce(jsonb_agg(v::integer order by v::integer),'[]'::jsonb) into remaining_numbers
-      from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') v
-      where not exists(select 1 from consumed_numbers c where c.v=v);
+    select coalesce(jsonb_agg(rem.v::integer order by rem.v::integer),'[]'::jsonb) into remaining_numbers
+      from jsonb_array_elements_text(l.batch_data->'remaining_slice_numbers') rem(v)
+      where not exists(select 1 from consumed_numbers c where c.v=rem.v);
     select count(*),coalesce(sum((s->>'gross_weight_g')::numeric),0) into n,measured_qty
       from jsonb_array_elements(l.batch_data->'numbered_slices') s
       where (s->>'slice_number')::integer in
