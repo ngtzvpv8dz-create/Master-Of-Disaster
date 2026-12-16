@@ -284,3 +284,41 @@ test('Measured allocation UI preserves explicit pieces and slices even with know
   setState({inventory,lots:[],products,freezer:[],meals:[]});
   assert.equal(manualAllocationForItem(a).allocations[0].label,a.allocation_override[0].label);
 });
+
+test('V966 exact measured bread projection shares one count ledger and leaves physical data intact',()=>{
+  const previous=window.__modFoodStockResolverV746;
+  window.__modFoodStockResolverV746=require('../food-stock-resolver-v746.js');
+  try{
+    const b=stock('b','Vollkornbrot','Vollkornbrot',170);
+    const pieces=[59,56,55].map((w,i)=>({id:'p'+i,inventory_id:'b',lot_id:'l',piece_index:i+1,weight_g:w,remaining_weight_g:w,weight_source:'user_scale',produce_kind:'bread_slice',status:'whole'}));
+    const exact=(id,w,piece_id)=>({...ingredient('Vollkornbrot',w,'b'),id,allocation_override:[{inventory_id:'b',lot_id:'l',piece_id,unit:'g',quantity:w}]});
+    const data={inventory:[b],lots:[lot('l','b',170,'2026-11-14')],pieces,products:[],meals:[
+      meal('2026-11-14',[exact('a',59,'p0')]),
+      meal('2026-11-15',[exact('b1',56,'p1')]),
+      meal('2026-11-16',[{id:'c',name:'Vollkornbrot',unit:'Scheiben',quantity:2}])]};
+    const before=JSON.stringify(data);
+    const g=deriveShopping(data);
+    assert.equal(g.length,1);assert.equal(g[0].required,4);assert.equal(g[0].missing,1);
+    assert.equal(g[0].unitMismatch,false);assert.equal(JSON.stringify(data),before);
+  }finally{window.__modFoodStockResolverV746=previous;}
+});
+test('V966 zero gram lemon stock is an ordinary whole-piece shopping shortage',()=>{
+  const previous=window.__modFoodStockResolverV746;
+  window.__modFoodStockResolverV746=require('../food-stock-resolver-v746.js');
+  try{
+    const g=deriveShopping({inventory:[stock('z','Zitrone','Zitrone',0)],products:[],meals:[meal('2026-11-15',[{name:'Zitrone',quantity:1,unit:'Stück'}])]});
+    assert.equal(g.length,1);assert.equal(g[0].missing,1);assert.equal(g[0].unitMismatch,false);
+  }finally{window.__modFoodStockResolverV746=previous;}
+});
+test('V966 specific and generic chicken demand share stock and dated frozen reservations',()=>{
+  const previous=window.__modFoodStockResolverV746;
+  window.__modFoodStockResolverV746=require('../food-stock-resolver-v746.js');
+  try{
+    const ch=stock('ch','Hähnchenbrustfilet','Hähnchenbrustfilet',551);
+    const data={inventory:[ch],products:[],lots:[lot('l1','ch',410,'2026-11-13',true),lot('l2','ch',84,'2026-11-13',true),lot('l3','ch',57,'2026-11-13',true)],
+    freezer:[['l1',410,'2026-11-14'],['l2',84,'2026-11-18'],['l3',57,'2026-11-18']].map(([frozen_lot_id,quantity,needed_on])=>({frozen_lot_id,quantity,needed_on,inventory_id:'ch',unit:'g',status:'frozen'})),
+    meals:[meal('2026-11-14',[{...ingredient('Hähnchenbrustfilet',410,'ch'),id:'a',explicit_stock_selection:true}]),meal('2026-11-15',[{...ingredient('Hähnchenbrustfilet',600),id:'b'}]),meal('2026-11-18',[{...ingredient('Hähnchenbrustfilet',462),id:'c'}])]};
+    const gaps=deriveShopping(data);
+    assert.deepEqual(gaps.map(x=>x.missing),[600,321]);assert.equal(ch.quantity,551);
+  }finally{window.__modFoodStockResolverV746=previous;}
+});
