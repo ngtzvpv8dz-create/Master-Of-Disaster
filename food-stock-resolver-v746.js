@@ -264,7 +264,7 @@
   // A product family's name alone is not proof of variant compatibility.
   // Match only the evidenced natural tofu and onion storage forms; keep
   // smoked/marinated tofu, spring onions and raw/frozen variants separate.
-  function confirmedVariant(name,rows,unit){
+  function confirmedVariant(name,rows,unit,label=''){
     const n=ingredientKey(name).replace(/[,()]/g,' ').replace(/\s+/g,' ').trim();
     const evidence=row=>ingredientKey([row.name,row.variant_label,row.catalog_variant_label].filter(Boolean).join(' ')).replace(/[,()]/g,' ');
     if(/^tofu natur$/.test(n)){
@@ -272,13 +272,21 @@
         .filter(row=>/\b(?:tofu natur|natur tofu)\b/.test(evidence(row))&&!/geräuchert|räucher|mariniert|seidentofu|kichererbsen/.test(evidence(row)));
       return {...sumRows(matches,unit),family:true,familyName:'Tofu natur',familyMode:'generic',stock:null,resolution:'confirmed-variant'};
     }
-    const onion=/^(?:zwiebel|zwiebeln|speisezwiebel|speisezwiebeln)(?: (frisch|tk|tiefgekühlt|tiefgefroren|gefroren|tk gewürfelt))?$/.exec(n);
+    const onion=/^(?:(tk|tiefgekühlt|tiefgefroren|gefroren|frisch|roh) )?(?:(rote|gelbe) )?(?:zwiebel|zwiebeln|speisezwiebel|speisezwiebeln)(?: (frisch|roh|tk|tiefkühl|tiefgekühlt|tiefgefroren|gefroren|tk gewürfelt))?$/.exec(n);
     if(onion){
-      const mode=onion[1]==='frisch'?'fresh':onion[1]?'frozen':'generic';
+      const qualifiers=[onion[1],onion[3]].filter(Boolean).join(' ');
+      const labelKey=ingredientKey(label).replace(/[,()]/g,' ');
+      const frozen=/(?:^|\s)(?:tk|tiefkühl|tiefgekühlt|tiefgefroren|gefroren)(?:\s|$)/;
+      const fresh=/(?:^|\s)(?:frisch|roh)(?:\s|$)/;
+      const mode=frozen.test(qualifiers)?'frozen':fresh.test(qualifiers)||onion[2]?'fresh':frozen.test(labelKey)?'frozen':fresh.test(labelKey)?'fresh':'generic';
       const matches=rows.filter(row=>/^(?:zwiebel|zwiebeln)(?: tk(?: gewürfelt)?)?$/.test(text(row.family_name))||/^(?:zwiebel|zwiebeln)$/.test(text(row.catalog_family_name)))
-        .filter(row=>!/(?:lauchzwiebel|frühlingszwiebel|zwiebelpulver|röstzwiebel|silberzwiebel|zwiebelmett)/.test(evidence(row)));
-      const eligible=mode==='fresh'?matches.filter(row=>rowMode(row)!=='frozen'):mode==='frozen'?matches.filter(row=>rowMode(row)==='frozen'):matches;
-      return {...sumRows(eligible,unit),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',familyMode:mode,stock:null,resolution:'confirmed-variant'};
+        .filter(row=>!/(?:lauchzwiebel|frühlingszwiebel|fruehlingszwiebel|zwiebelpulver|röstzwiebel|roestzwiebel|silberzwiebel|zwiebelmett|schalott|zwiebelgranulat|zwiebelpaste|zwiebelsauce)/.test(evidence(row)));
+      const eligible=matches.filter(row=>mode==='fresh'?rowMode(row)!=='frozen':mode==='frozen'?rowMode(row)==='frozen':true)
+        .filter(row=>!onion[2]||(onion[2]==='rote'?/(?:\brot\b|\brote\b|\broten\b)/.test(evidence(row)):/(?:\bgelb\b|\bgelbe\b|\bgelben\b)/.test(evidence(row))));
+      // Piece-count stock is never treated as grams without a measured allocation.
+      const totals=sumRows(eligible,unit);
+      const unconverted=eligible.some(row=>Number(row.quantity)>0&&quantityInUnit(row,unit).unitMismatch);
+      return {...totals,unitMismatch:totals.unitMismatch||(totals.available<=0&&unconverted),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',familyMode:mode,stock:null,resolution:'confirmed-variant'};
     }
     return null;
   }
@@ -310,6 +318,10 @@
       if(matches.length===1)return exactRow(matches[0],unit,'crispbread-package');
     }
 
+    const variant=confirmedVariant(name,rows,unit,item.label);
+    // Explicit IDs remain authoritative, but generic family links may point
+    // to an empty former variant. Never let them suppress compatible stock.
+    if(variant?.familyName?.startsWith('Zwiebel'))return variant;
     if(item?.inventory_id){
       const row=byId.get(String(item.inventory_id))||null;
       if(row?.family_name){
@@ -319,7 +331,6 @@
       return exactRow(row,unit,'inventory_id');
     }
 
-    const variant=confirmedVariant(name,rows,unit);
     if(variant)return variant;
     const family=semanticFamily(name,rows,unit);
     if(family)return family;

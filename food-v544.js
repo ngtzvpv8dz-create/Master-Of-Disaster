@@ -1069,7 +1069,10 @@
         .filter(entry=>!entry.info.unitMismatch&&entry.info.available>0);
     }
 
-    if(item?.inventory_id){
+    const resolved=shared?.resolve?.({item,inventoryRows,inventoryAliases:state?.aliases||[]});
+    if(resolved?.resolution==='confirmed-variant'&&resolved.familyName?.startsWith('Zwiebel')){
+      info=resolved;
+    }else if(item?.inventory_id){
       const pinned=(inventoryRows||[]).find(row=>String(row.id)===String(item.inventory_id));
       if(!pinned?.family_name)return [];
       info=inventoryFamilyRowsInfo(pinned.family_name,unit,inventoryRows,familyNeedModeFromName(name));
@@ -3985,7 +3988,7 @@
       // physically stocked. Do not invent zero stock or auto-order edible grams.
       // Keep the measurement reminder on the recipe ingredient instead.
       const measuredProducePending=stockInfo.unitMismatch===true
-        &&normalizedNeed==='avocado'
+        &&(normalizedNeed==='avocado'||stockInfo.resolution==='confirmed-variant'&&/^Zwiebel/.test(stockInfo.familyName||''))
         &&familyRows.some(row=>row.unit==='Stück'&&Number(row.quantity)>0);
       if(measuredProducePending){
         // A physically present unweighed avocado only suppresses an automatic
@@ -3993,7 +3996,9 @@
         const eligible=familyRows.some(row=>(data.lots||[]).some(l=>String(l.inventory_id)===String(row.id)
           &&(Number(l.unopened_packages)>0||Number(l.opened_remaining_quantity)>0)
           &&l.purchased_on&&need.uses.some(use=>use.date>=l.purchased_on&&use.date<=plusDays(l.purchased_on,2)&&(!l.best_before_date||use.date<=l.best_before_date))));
-        if(!window.ModFoodFreshnessV913||!Array.isArray(data.lots)||eligible)return;
+        // Onion counts are a physical stock, not an automatic gram purchase.
+        // Confirm the measured portion before booking; never invent weight.
+        if(stockInfo.resolution==='confirmed-variant'&&/^Zwiebel/.test(stockInfo.familyName||'')||!window.ModFoodFreshnessV913||!Array.isArray(data.lots)||eligible)return;
       }
 
       const covered=need.uses.every(use=>{const row=projectedCoverage.get(String(use.ingredientId));return row&&row.unit===need.unit&&Math.abs(row.requested-use.quantity)<1e-8;});
