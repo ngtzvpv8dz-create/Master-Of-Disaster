@@ -1154,7 +1154,7 @@
         :(stock?productForStock(stock,data):null);
       if(!product&&!(historical&&part.prepared_nutrition_per_100))
         return invalid('konkretes Nährwertprodukt fehlt');
-      const historicalProduct=product||(historical?{nutrition_per_100:part.prepared_nutrition_per_100}:null);
+      const historicalProduct=historical&&part.prepared_nutrition_per_100?{...product,nutrition_per_100:part.prepared_nutrition_per_100}:product||(historical?{nutrition_per_100:part.prepared_nutrition_per_100}:null);
       const n=nutritionOf(historicalProduct);
       if(n.kcal===null||n.protein===null)return invalid('Kalorien oder Protein fehlen');
 
@@ -2127,11 +2127,12 @@
     const results=await Promise.all([
       supabase.from('food_recipes').select('id,title,servings,calories_kcal_per_serving,protein_g_per_serving,food_recipe_ingredients(id,recipe_id,name,label,quantity,unit,sort_order,inventory_id)').eq('active',true),
       supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,inventory_booked_at,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,calories_kcal_per_serving_override,prepared_sources_snapshot,note,food_meal_ingredients(id,name,label,quantity,unit,sort_order,inventory_id,allocation_override,eaten_only_extra,explicit_stock_selection)').gte('meal_date',from).lte('meal_date',to),
-      supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,quantity,unit,note,is_active,sort_order').eq('is_active',true),
+      supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_variant_label,catalog_group_label,quantity,unit,note,is_active,sort_order').eq('is_active',true),
       supabase.from('shopping_products').select('id,inventory_id,brand,product_name,variant,package_quantity,package_unit,nutrition_per_100,product_data,servings_per_package,serving_quantity,serving_unit,active'),
       supabase.from('food_inventory_lots').select('id,product_id,inventory_id,best_before_date,purchased_on,created_at,storage_location,unopened_packages,opened_remaining_quantity,opened_remaining_unit,package_quantity,package_unit,batch_data'),
       // Extra-Konsum wird als eigene, bereits gegessene Tagesposition gezählt.
-      supabase.from('food_extra_consumptions').select('id,consumption_date,title,quantity,unit,calories_kcal,protein_g,carbohydrates_g,fat_g,nutrition_bounds').gte('consumption_date',from).lte('consumption_date',to).limit(1500)
+      supabase.from('food_extra_consumptions').select('id,consumption_date,title,quantity,unit,calories_kcal,protein_g,carbohydrates_g,fat_g,nutrition_bounds').gte('consumption_date',from).lte('consumption_date',to).limit(1500),
+      supabase.rpc('food_onion_piece_plan_v967')
     ]);
     const bad=results.find(result=>result.error);
     if(bad?.error)throw bad.error;
@@ -2148,10 +2149,18 @@
         }
       }catch(_){/* Missing validation never silently clears a warning. */}
     }
+    const projections=results[6]?.data?.projections||{};
+    const meals=(results[1].data||[]).map(meal=>({...meal,food_meal_ingredients:(meal.food_meal_ingredients||[]).map(item=>{
+      if(meal.status!=='planned'||item.allocation_override?.length)return item;
+      const plan=projections[String(item.id)];
+      if(!plan||Number(plan.remaining)>0.000001||String(plan.unit)!==String(item.unit)||Number(plan.requested)!==Number(item.quantity)||
+        String(plan.name||'')!==String(item.name||'')||String(plan.label||'')!==String(item.label||''))return item;
+      return {...item,allocation_override:plan.allocations,measuredOnionProjection:true};
+    })}));
     return {
       purchaseExpectedIds,
       recipes:results[0].data||[],
-      meals:results[1].data||[],
+      meals,
       inventory:results[2].data||[],
       products:results[3].data||[],
       lots:results[4].data||[],

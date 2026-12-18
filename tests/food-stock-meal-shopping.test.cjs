@@ -328,3 +328,28 @@ test('Onion regression: singular/plural, label-qualified frozen, zero-stock old 
     assert.doesNotMatch(html,/Noch nicht im Vorrat vorhanden/);
   }finally{window.__modFoodStockResolverV746=old;}
 });
+
+test('Measured onions: display exact selected piece and its remainder, no phantom shortage',()=>{
+  const shared=require('../food-stock-resolver-v746.js');
+  const old=window.__modFoodStockResolverV746;
+  window.__modFoodStockResolverV746=shared;
+  try{
+    const red={...stock('red','Rote Zwiebel','Rote Zwiebel',3),unit:'Stück',variant_label:'frisch · rot',catalog_family_name:'Zwiebeln'};
+    const item={id:'i',name:'Zwiebeln frisch',label:'30 g Zwiebeln frisch',quantity:30,unit:'g'};
+    const piece={piece_id:'p4',piece_index:4,inventory_id:'red',lot_id:'l',gross_weight_g:105,remaining_weight_g:105,status:'whole'};
+    const plan={name:item.name,label:item.label,unit:'g',requested:30,remaining:0,allocations:[{inventory_id:'red',lot_id:'l',piece_id:'p4',piece_index:4,quantity:30,unit:'g',gross_weight_g:105,actual_weight_g:30,remaining_after_g:75,label:'Rote Zwiebel Nr. 4 · 105 g brutto · Entnahme 30 g · Rest 75 g'}]};
+    const data={inventory:[red],lots:[],products:[],freezer:[],aliases:[],cart:[],meals:[meal('2026-11-14',[item])],onionPlan:[{pieces:[piece],projections:{i:plan}}]};
+    setState(data);
+    const a=familyAllocationForItem(item);
+    assert.equal(a.remaining,0);assert.equal(a.allocations[0].pieceId,'p4');
+    const html=ingredientListMarkup([item]);assert.match(html,/Nr\. 4/);assert.match(html,/105 g brutto/);assert.match(html,/Rest 75 g/);assert.doesNotMatch(html,/Noch nicht im Vorrat vorhanden/);
+    assert.equal(deriveShopping(data).length,0);
+    data.onionPlan=[{pieces:[piece],projections:{i:{...plan,requested:30,remaining:10,allocations:[{...plan.allocations[0],quantity:20}]}}}];
+    setState(data);
+    assert.equal(familyAllocationForItem(item).remaining,10);
+    assert.match(ingredientListMarkup([item]),/Noch nicht im Vorrat vorhanden/);
+    const gaps=deriveShopping(data);
+    assert.ok(gaps.some(g=>Number(g.missing)===10),'only measured unmet grams generate shortage');
+    assert.equal(familyAllocationForItem({...item,quantity:31})?.measuredProjection,undefined,'stale projection cannot survive quantity edit');
+  }finally{window.__modFoodStockResolverV746=old;}
+});

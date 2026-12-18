@@ -286,7 +286,7 @@
       // Piece-count stock is never treated as grams without a measured allocation.
       const totals=sumRows(eligible,unit);
       const unconverted=eligible.some(row=>Number(row.quantity)>0&&quantityInUnit(row,unit).unitMismatch);
-      return {...totals,unitMismatch:totals.unitMismatch||(totals.available<=0&&unconverted),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',familyMode:mode,stock:null,resolution:'confirmed-variant'};
+      return {...totals,unitMismatch:totals.unitMismatch||(totals.available<=0&&unconverted),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',onionColor:onion[2]||null,familyMode:mode,stock:null,resolution:'confirmed-variant'};
     }
     return null;
   }

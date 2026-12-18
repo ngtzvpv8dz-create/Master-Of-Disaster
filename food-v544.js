@@ -32,7 +32,7 @@
   const SESSION_TIMEOUT_MS=5000;
   // The outer deadline must exceed session + longest bounded source deadline.
   const FOOD_LOAD_TIMEOUT_MS=SESSION_TIMEOUT_MS+LONG_REQUEST_TIMEOUT_MS+5000;
-  const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays'];
+  const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays','onionPlan'];
   let sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
   let cloudIssues=[];
   const cardArcs=new Map();
@@ -839,7 +839,8 @@
       safeQuery('Zubereitungs-Checkliste',loadPrepChecks(supabase),LONG_REQUEST_TIMEOUT_MS),
       safeQuery('Zutatenvorlieben',supabase.from('food_ingredient_preferences').select('id,ingredient_name,preference,note').eq('is_current_selection',true).order('ingredient_name'),LONG_REQUEST_TIMEOUT_MS),
       safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date'))
+      safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date')),
+      safeQuery('Gewogene Zwiebel-Einzelstücke',supabase.rpc('food_onion_piece_plan_v967'),LONG_REQUEST_TIMEOUT_MS)
     ]);
 
     cloudIssues=[];
@@ -872,7 +873,8 @@
       prepChecks:take('prepChecks',14,rows=>rows),
       preferences:take('preferences',15,rows=>rows),
       ingredientIdentities:take('ingredientIdentities',16,rows=>rows),
-      extraShoppingDays:take('extraShoppingDays',17,rows=>rows)
+      extraShoppingDays:take('extraShoppingDays',17,rows=>rows),
+      onionPlan:take('onionPlan',18,result=>result&&Array.isArray(result.pieces)&&result.projections?[result]:[])
     };
   }
 
@@ -1138,7 +1140,26 @@
   }
 
 
+  function onionProjectionForItem(item,data=state){
+    if(!item?.id||(Array.isArray(item.allocation_override)&&item.allocation_override.length))return null;
+    const plan=data?.onionPlan?.[0]?.projections?.[String(item.id)];
+    if(!plan||String(plan.unit)!==String(item.unit)||Math.abs(Number(plan.requested)-Number(item.quantity))>0.000001||
+       String(plan.name||'')!==String(item.name||'')||String(plan.label||'')!==String(item.label||''))return null;
+    return plan;
+  }
+  function projectedOnionAllocation(item){
+    const plan=onionProjectionForItem(item);
+    if(!plan)return null;
+    return {allocations:(plan.allocations||[]).map(part=>({
+      inventoryId:String(part.inventory_id),lotId:part.lot_id||null,productId:part.product_id||null,
+      pieceId:part.piece_id||null,quantity:Number(part.quantity),unit:part.unit,label:part.label,
+      frozen:part.frozen===true,requiresReview:part.requires_review===true
+    })),remaining:Number(plan.remaining)||0,measuredProjection:true};
+  }
+
   function familyAllocationForItem(item,quantities=null){
+    const projected=projectedOnionAllocation(item);
+    if(projected)return projected;
     const q=num(item?.quantity);
     if(q===null||q<0)return null;
     const unit=String(item?.unit||'').trim();
@@ -1309,11 +1330,12 @@
       const frozen=lot?frozenStorageLocation(lot.storage_location):part?.frozen===true||(stock&&familyRowMode(stock)==='frozen');
       const savedLabel=String(part?.label||'').trim();
       const date=lot?.purchased_on?fmtDate(String(lot.purchased_on).slice(0,10)):'unbekannt';
-      const measuredDetail=measuredAllocationDetail(part,item);
+      const piece=(state?.onionPlan?.[0]?.pieces||[]).find(p=>String(p.piece_id)===String(part?.piece_id));
+      const measuredDetail=measuredAllocationDetail(piece?{...piece,...part}:part,item);
       const label=lot
-        ?familyAllocationProductText(product,stock)+(measuredDetail?' · '+measuredDetail:'')+' · '+(frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit)
+        ?familyAllocationProductText(product,stock)+(measuredDetail?' · '+measuredDetail:'')+(part.piece_id&&Number.isFinite(Number(part.remaining_after_g))&&part.remaining_after_g!==undefined?' · Entnahme '+fmtQty(part.actual_weight_g||part.quantity,'g')+' · Rest '+fmtQty(part.remaining_after_g,'g'):'')+' · '+(frozen?'TK-Portion':Number(lot.opened_remaining_quantity)>0?'Altbestand / angebrochen':'Neue Packung')+' · Kauf '+date+' · ursprünglich '+fmtQty(lot.package_quantity,lot.package_unit)
         :savedLabel||[fallback,measuredDetail].filter(Boolean).join(' · ');
-      return {inventoryId,label,quantity,unit,frozen,lotId,productId,manual:true};
+      return {inventoryId,label,quantity,unit,frozen,lotId,productId,pieceId:part.piece_id||null,manual:true};
     }).filter(Boolean);
     if(!allocations.length)return null;
     return {allocations,remaining:0,manual:true};
@@ -1415,7 +1437,7 @@
 
     const generic=familyText(ingredientName(item));
     const needed=Math.max(0,Number(item?.quantity)||0);
-    const sourceEditAllowed=Boolean(editable)&&!pending.length&&missing<=0.0001;
+    const sourceEditAllowed=Boolean(editable)&&!pending.length&&missing<=0.0001&&!allocation?.measuredProjection&&!parts.some(part=>part.pieceId);
     const singleComplete=!pending.length&&parts.length===1&&missing<=0.0001&&Math.abs((Number(parts[0]?.quantity)||0)-needed)<=0.0001;
     const thawing=Boolean(item?.thaw_started_at);
     let html='<div class="food-ingredient-allocation-v712">';
@@ -1436,7 +1458,7 @@
         :((singleComplete&&!canEdit)?'':'<b>'+esc(fmtQty(part.quantity,part.unit))+'</b>');
       html+='<div class="food-ingredient-allocation-line-v712 '+(frozen?'is-frozen-v736 ':'')+thawClass+(singleComplete&&!canEdit?' is-single-source-v741':'')+(canEdit?' is-editable-v749':'')+'">'
         +'<span class="food-allocation-arrow-v741" aria-hidden="true">↳</span>'
-        +'<span class="food-allocation-copy-v741">'+esc(detailLabel)+status+'</span>'
+        +'<span class="food-allocation-copy-v741">'+esc(detailLabel)+status+(part.requiresReview?' · Zustand prüfen':'')+'</span>'
         +amount
         +'</div>';
     });
@@ -2837,7 +2859,11 @@
       .filter(lot=>String(lot.inventory_id||'')===String(item.id))
       .flatMap(lot=>Array.isArray(lot.batch_data?.remaining_piece_weights_g)
         ?lot.batch_data.remaining_piece_weights_g.filter(g=>Number.isFinite(Number(g))&&Number(g)>0).map(Number):[]);
-    const grossWeightDetail=measuredGrossWeights.length
+    const onionPieces=(state?.onionPlan?.[0]?.pieces||[]).filter(p=>String(p.inventory_id)===String(item.id))
+      .sort((a,b)=>String(a.purchased_on||'').localeCompare(String(b.purchased_on||''))||Number(a.piece_index)-Number(b.piece_index));
+    const grossWeightDetail=onionPieces.length
+      ?'<div class="food-stock-piece-info-v869">Einzelstücke brutto: '+esc(onionPieces.map(p=>'Nr. '+p.piece_index+' · '+fmtQty(p.gross_weight_g,'g')+(p.status==='partial'?' (Rest '+fmtQty(p.remaining_weight_g,'g')+')':'')).join(' | '))+' · '+esc(fmtQty(onionPieces.reduce((n,p)=>n+Number(p.remaining_weight_g),0),'g'))+' Gesamt-Rest</div>'
+      :measuredGrossWeights.length
       ?'<div class="food-stock-piece-info-v869">Einzelstücke brutto (mit Schale/Kern/Strunk): '
         +esc(measuredGrossWeights.map(g=>fmtQty(g,'g')).join(' · '))+'</div>'
       :'';
@@ -3770,10 +3796,11 @@
             .sort((a,b)=>Math.max(0,Number(b.quantity)||0)-Math.max(0,Number(a.quantity)||0))[0]||null
           :null;
         const pieceStock=linkedStock||fruitFamilyStock;
+        const onionPlan=onionProjectionForItem(item,data);
         const pieceData=productsByInventoryId.get(pieceStock?.id)?.product_data||{};
         const pieceWeight=Number(pieceData.edible_weight_per_piece_g
           ||pieceData.edible_weight_per_piece_estimated_g||pieceData.piece_weight_g);
-        const gramsToPieces=unit==='g'&&pieceStock?.unit==='Stück'
+        const gramsToPieces=!onionPlan&&unit==='g'&&pieceStock?.unit==='Stück'
           &&Number.isFinite(pieceWeight)&&pieceWeight>0;
         // Mango is recorded as a whole fruit, not measured edible grams.
         // One fruit per recipe is a provisional grocery count, never a nutrition conversion.
@@ -3809,7 +3836,7 @@
           &&window.ModFoodFreshnessV913?.classify?.({name:resolvedFamily.familyName})!==requestedProduce;
         const sharedFamily=isIsoclearFamily
           ?linkedStock.family_name
-          :resolvedFamily?.family&&!unrelatedProduceFamily?resolvedFamily.familyName:null;
+          :resolvedFamily?.family&&!unrelatedProduceFamily?(resolvedFamily.onionColor==='rote'?'Rote Zwiebel':resolvedFamily.onionColor==='gelbe'?'Gelbe Zwiebel':resolvedFamily.familyName):null;
         const stockId=sharedFamily?null:(explicitName?resolvedFamily.stock?.id||null:item.inventory_id||null);
         // Do not collapse an explicitly frozen ingredient into the fresh family.
         const familyLabel=sharedFamily&&(frozenNeed||resolvedFamily?.familyMode==='frozen')&&!/\b(tk|tiefkühl|tiefgekühlt|gefroren|tiefgefroren)\b/i.test(sharedFamily)?sharedFamily+' TK':sharedFamily&&resolvedFamily?.familyMode==='fresh'&&!/\bfrisch\b/i.test(sharedFamily)?sharedFamily+' frisch':sharedFamily;
@@ -3851,6 +3878,16 @@
     }
     const projection=window.ModFoodFreshnessV913?.projectRestUsage?.({...data,today:todayIso(),conditionalExisting:true,resolveStock:use=>window.__modFoodStockResolverV746?.resolve({item:use,inventoryRows,inventoryAliases:data.aliases||[]})});
     const projectedCoverage=new Map((projection?.coverage||[]).filter(row=>row.ingredientId).map(row=>[String(row.ingredientId),row]));
+    const measuredOnionCoverage=new Set();
+    for(const meal of data.meals||[])for(const item of meal.ingredients||[]){
+      const plan=onionProjectionForItem(item,data);
+      if(!plan)continue;
+      const id=String(item.id);
+      measuredOnionCoverage.add(id);
+      projectedCoverage.set(id,{ingredientId:id,date:meal.meal_date,unit:plan.unit,requested:Number(plan.requested),
+        supplied:Math.max(0,Number(plan.requested)-Number(plan.remaining)),
+        reviewQuantity:(plan.allocations||[]).filter(part=>part.requires_review).reduce((n,part)=>n+Number(part.quantity),0)});
+    }
     const reviewedLotIds=new Set((data.lots||[]).filter(lot=>shoppingLotReviewedToday(lot)).map(lot=>String(lot.id)));
     const conditionalLots=new Map();
     for(const allocation of projection?.allocations||[]){
@@ -3956,6 +3993,13 @@
         const count=measured.reduce((n,x)=>n+(x.available||0),0);
         if(count>0)stockInfo={...stockInfo,available:count,converted:true,unitMismatch:false};
       }
+      const hasMeasuredOnionCoverage=need.uses.some(use=>measuredOnionCoverage.has(String(use.ingredientId)));
+      if(hasMeasuredOnionCoverage&&need.unit==='g'){
+        const ids=new Set(physicalRows.map(row=>String(row.id)));
+        const measured=(data?.onionPlan?.[0]?.pieces||[]).filter(piece=>ids.has(String(piece.inventory_id)))
+          .reduce((n,piece)=>n+Math.max(0,Number(piece.remaining_weight_g)||0),0);
+        if(measured>0)stockInfo={...stockInfo,available:Number(stockInfo.available||0)+measured,converted:true,unitMismatch:false};
+      }
       const physicalAvailable=Math.max(0,Number(stockInfo.available)||0);
       const physicalText=physicalRows.filter(row=>Number(row.quantity)>0).map(row=>fmtQty(Number(row.quantity),row.unit)).join(' + ');
       const physicalStockLabel=physicalAvailable>0?fmtQty(physicalAvailable,need.unit)
@@ -3987,7 +4031,7 @@
       // A fruit recorded as whole pieces with unknown edible yield is already
       // physically stocked. Do not invent zero stock or auto-order edible grams.
       // Keep the measurement reminder on the recipe ingredient instead.
-      const measuredProducePending=stockInfo.unitMismatch===true
+      const measuredProducePending=!hasMeasuredOnionCoverage&&stockInfo.unitMismatch===true
         &&(normalizedNeed==='avocado'||stockInfo.resolution==='confirmed-variant'&&/^Zwiebel/.test(stockInfo.familyName||''))
         &&familyRows.some(row=>row.unit==='Stück'&&Number(row.quantity)>0);
       if(measuredProducePending){

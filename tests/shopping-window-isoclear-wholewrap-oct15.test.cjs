@@ -50,7 +50,10 @@ const context={
   ingredientStockInfo:(need,inventoryRows)=>resolver.resolve({item:need,inventoryRows}),
 };
 vm.createContext(context);
-vm.runInContext(source.slice(begin,end)+'\nthis.deriveShopping=deriveShopping;',context);
+const onionBegin=source.indexOf('  function onionProjectionForItem(');
+const onionEnd=source.indexOf('\n  function projectedOnionAllocation(',onionBegin);
+assert(onionBegin>=0&&onionEnd>onionBegin,'onion projection helper found');
+vm.runInContext(source.slice(onionBegin,onionEnd)+'\n'+source.slice(begin,end)+'\nthis.deriveShopping=deriveShopping;',context);
 const deriveShopping=context.deriveShopping;
 
 const eggs={id:'eggs',name:'Eier',quantity:2,unit:'Stück',is_active:true};
