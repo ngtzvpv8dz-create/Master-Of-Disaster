@@ -43,7 +43,10 @@ const context={
   },
 };
 vm.createContext(context);
-vm.runInContext(source.slice(begin,end)+'\nthis.deriveShopping=deriveShopping;',context);
+const onionBegin=source.indexOf('  function onionProjectionForItem(');
+const onionEnd=source.indexOf('\n  function projectedOnionAllocation(',onionBegin);
+assert(onionBegin>=0&&onionEnd>onionBegin,'onion projection helper found');
+vm.runInContext(source.slice(onionBegin,onionEnd)+'\n'+source.slice(begin,end)+'\nthis.deriveShopping=deriveShopping;',context);
 const banana={id:stockId,name:'Bananen',quantity:5,unit:'Stück',is_active:true};
 const bananaProduct={inventory_id:stockId,product_data:{edible_weight_per_piece_g:118}};
 assert.equal(183-65,118,'Measured banana standard must be 118 g edible portion');

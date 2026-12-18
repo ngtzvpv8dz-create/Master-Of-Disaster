@@ -2612,7 +2612,7 @@
             :{...(base.purchaseData||{})};
           if(productId)delete purchaseData.new_article_pending;
           const onionField=node.querySelector('[data-checkout-onion-weights]');
-          if(onionPurchaseNeedsWeights(product,base.label)&&!deferred)purchaseData.actual_piece_weights_g=parseOnionWeights(onionField?.value,quantity,unit);
+          if(onionPurchaseNeedsWeights(product,base.label)&&!deferred&&(product||String(unit||'').toLocaleLowerCase('de-DE')==='stück'))purchaseData.actual_piece_weights_g=parseOnionWeights(onionField?.value,quantity,unit);
           else if(onionField?.value&&String(unit||'').toLocaleLowerCase('de-DE')==='stück')purchaseData.actual_piece_weights_g=parseOnionWeights(onionField.value,quantity,unit);
           return {
             ...base,quantity,unit,packageCount,bestBefore,productId,inventoryId,lots,purchaseData,
