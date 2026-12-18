@@ -314,6 +314,8 @@ test('Onion regression: singular/plural, label-qualified frozen, zero-stock old 
     assert.equal(shared.resolve({item:{name:'Rote Zwiebel',unit:'Stück'},inventoryRows:rows}).available,3);
     assert.equal(shared.resolve({item:{...ingredient('Zwiebeln TK',30),inventory_id:'slice'},inventoryRows:rows}).available,960);
     assert.equal(shared.resolve({item:{...ingredient('Zwiebeln TK',30),inventory_id:'slice',explicit_stock_selection:true},inventoryRows:rows}).available,0);
+    assert.equal(shared.resolve({item:{...labelItem,inventory_id:'red'},inventoryRows:rows}).available,960);
+    assert.equal(shared.resolve({item:{...ingredient('Zwiebeln frisch',30),inventory_id:'dice'},inventoryRows:all}).available,200);
     assert.equal(shared.resolve({item:ingredient('Lauchzwiebeln',30),inventoryRows:rows}).available,500);
     assert.equal(shared.resolve({item:ingredient('Zwiebelpulver',30),inventoryRows:rows}).available,500);
   }finally{window.__modFoodStockResolverV746=old;}

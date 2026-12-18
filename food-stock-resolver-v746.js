@@ -319,7 +319,7 @@
     const variant=confirmedVariant(name,rows,unit,item.label);
     // Explicit IDs remain authoritative, but generic family links may point
     // to an empty former variant. Never let them suppress compatible stock.
-    if(variant?.familyName?.startsWith('Zwiebel')&&(!item.inventory_id||variant.rows.some(row=>String(row.id)===String(item.inventory_id))))return variant;
+    if(variant?.familyName?.startsWith('Zwiebel'))return variant;
     if(item?.inventory_id){
       const row=byId.get(String(item.inventory_id))||null;
       if(row?.family_name){
