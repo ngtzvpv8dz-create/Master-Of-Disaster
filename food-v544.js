@@ -1069,7 +1069,10 @@
         .filter(entry=>!entry.info.unitMismatch&&entry.info.available>0);
     }
 
-    if(item?.inventory_id){
+    const resolved=shared?.resolve?.({item,inventoryRows,inventoryAliases:state?.aliases||[]});
+    if(resolved?.resolution==='confirmed-variant'&&resolved.familyName?.startsWith('Zwiebel')){
+      info=resolved;
+    }else if(item?.inventory_id){
       const pinned=(inventoryRows||[]).find(row=>String(row.id)===String(item.inventory_id));
       if(!pinned?.family_name)return [];
       info=inventoryFamilyRowsInfo(pinned.family_name,unit,inventoryRows,familyNeedModeFromName(name));

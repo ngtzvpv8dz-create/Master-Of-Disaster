@@ -284,3 +284,37 @@ test('Measured allocation UI preserves explicit pieces and slices even with know
   setState({inventory,lots:[],products,freezer:[],meals:[]});
   assert.equal(manualAllocationForItem(a).allocations[0].label,a.allocation_override[0].label);
 });
+
+test('Onion regression: singular/plural, label-qualified frozen, zero-stock old variant, fresh and exclusions',()=>{
+  const shared=require('../food-stock-resolver-v746.js');
+  const old=window.__modFoodStockResolverV746;
+  window.__modFoodStockResolverV746=shared;
+  try{
+    const rows=[
+      {...stock('slice','Zwiebeln TK in Scheiben','Zwiebeln TK',0),catalog_family_name:'Zwiebeln'},
+      {...stock('dice','ELO Frost Zwiebelwürfel TK','Zwiebeln TK',960),catalog_family_name:'Zwiebeln'},
+      {...stock('red','Rote Zwiebel','Rote Zwiebel',3),unit:'Stück',variant_label:'frisch · rot',catalog_family_name:'Zwiebeln'},
+      {...stock('spring','Lauchzwiebeln','Lauchzwiebeln',500),catalog_family_name:'Zwiebeln'},
+      {...stock('powder','Zwiebelpulver','Zwiebelpulver',500),catalog_family_name:'Zwiebeln'}
+    ];
+    setState({inventory:rows,lots:[lot('dice-lot','dice',960,'2026-12-02',true)],products:[],freezer:[],aliases:[]});
+    for(const name of ['Zwiebel','Zwiebeln','Zwiebeln TK','Zwiebel, tiefgefroren','TK-Zwiebeln']){
+      const item=ingredient(name,30);
+      const r=familyAllocationForItem(item);
+      assert.equal(r.remaining,0,name);
+      assert.deepEqual(r.allocations.map(x=>[x.inventoryId,x.quantity,x.lotId]),[['dice',30,'dice-lot']],name);
+      assert.equal(shared.resolve({item,inventoryRows:rows}).available,960,name);
+    }
+    const labelItem={...ingredient('Zwiebel',30),label:'30 g Zwiebel, tiefgefroren'};
+    const freshGrams=stock('yellow','Speisezwiebeln frisch','Zwiebel',200);
+    const all=[...rows,freshGrams];
+    assert.equal(shared.resolve({item:labelItem,inventoryRows:all}).available,960);
+    assert.equal(shared.resolve({item:ingredient('Zwiebeln frisch',30),inventoryRows:all}).available,200);
+    assert.equal(shared.resolve({item:ingredient('Zwiebeln roh',30),inventoryRows:rows}).available,0);
+    assert.equal(shared.resolve({item:{name:'Rote Zwiebel',unit:'Stück'},inventoryRows:rows}).available,3);
+    assert.equal(shared.resolve({item:{...ingredient('Zwiebeln TK',30),inventory_id:'slice'},inventoryRows:rows}).available,960);
+    assert.equal(shared.resolve({item:{...ingredient('Zwiebeln TK',30),inventory_id:'slice',explicit_stock_selection:true},inventoryRows:rows}).available,0);
+    assert.equal(shared.resolve({item:ingredient('Lauchzwiebeln',30),inventoryRows:rows}).available,500);
+    assert.equal(shared.resolve({item:ingredient('Zwiebelpulver',30),inventoryRows:rows}).available,500);
+  }finally{window.__modFoodStockResolverV746=old;}
+});

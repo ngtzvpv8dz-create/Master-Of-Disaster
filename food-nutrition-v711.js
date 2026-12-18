@@ -329,20 +329,26 @@
     return label;
   }
 
+  function onionFamilyStocks(item,data){
+    const resolved=window.__modFoodStockResolverV746?.resolve?.({item,inventoryRows:data?.inventory||[]});
+    return resolved?.resolution==='confirmed-variant'&&resolved.familyName?.startsWith('Zwiebel')?resolved.rows:null;
+  }
+
   function genericFamilyAllocation(item,data){
     if(item?.explicit_stock_selection===true||window.__modFoodStockResolverV746?.explicitVariantStockName?.(item))return null;
     const name=itemName(item);
     const unit=text(item?.unit);
-    if(item?.inventory_id){
+    const onionStocks=onionFamilyStocks(item,data);
+    if(item?.inventory_id&&!onionStocks){
       const pinned=(data?.inventory||[]).find(row=>String(row.id)===String(item.inventory_id));
       const family=String(pinned?.family_name||'').trim();
       if(!family||text(name)!==text(family))return null;
     }
     if(!['g','kg','ml','l','stück'].includes(unit))return null;
 
-    const inventory=(data?.inventory||[])
+    const inventory=(onionStocks||data?.inventory||[])
       .filter(row=>row?.is_active!==false)
-      .filter(row=>familyMatch(name,row.family_name)==='generic')
+      .filter(row=>onionStocks||familyMatch(name,row.family_name)==='generic')
       .filter(row=>stockMatchesEggSize(name,row,data))
       .filter(row=>number(row.quantity)>0);
 
@@ -395,11 +401,12 @@
     const pinned=item?.inventory_id
       ?(data?.inventory||[]).find(row=>String(row.id)===String(item.inventory_id))
       :null;
-    if(item?.inventory_id&&(!pinned||!pinned.family_name||text(name)!==text(pinned.family_name)))return null;
+    const onionStocks=onionFamilyStocks(item,data);
+    if(item?.inventory_id&&!onionStocks&&(!pinned||!pinned.family_name||text(name)!==text(pinned.family_name)))return null;
 
-    const familyStocks=(data?.inventory||[])
+    const familyStocks=(onionStocks||data?.inventory||[])
       .filter(row=>row?.is_active!==false)
-      .filter(row=>familyMatch(name,row.family_name)==='generic')
+      .filter(row=>onionStocks||familyMatch(name,row.family_name)==='generic')
       .filter(row=>stockMatchesEggSize(name,row,data))
       .filter(row=>stockAmountInBaseUnit({...row,quantity:1},unit)!==null)
       .sort((a,b)=>familyStockOrder(a,b,data,name));
