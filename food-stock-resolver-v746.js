@@ -280,11 +280,13 @@
       const fresh=/(?:^|\s)(?:frisch|roh)(?:\s|$)/;
       const mode=frozen.test(qualifiers)?'frozen':fresh.test(qualifiers)||onion[2]?'fresh':frozen.test(labelKey)?'frozen':fresh.test(labelKey)?'fresh':'generic';
       const matches=rows.filter(row=>/^(?:zwiebel|zwiebeln)(?: tk(?: gewürfelt)?)?$/.test(text(row.family_name))||/^(?:zwiebel|zwiebeln)$/.test(text(row.catalog_family_name)))
-        .filter(row=>!/(?:lauchzwiebel|frühlingszwiebel|zwiebelpulver|röstzwiebel|silberzwiebel|zwiebelmett)/.test(evidence(row)));
+        .filter(row=>!/(?:lauchzwiebel|frühlingszwiebel|fruehlingszwiebel|zwiebelpulver|röstzwiebel|roestzwiebel|silberzwiebel|zwiebelmett|schalott|zwiebelgranulat|zwiebelpaste|zwiebelsauce)/.test(evidence(row)));
       const eligible=matches.filter(row=>mode==='fresh'?rowMode(row)!=='frozen':mode==='frozen'?rowMode(row)==='frozen':true)
         .filter(row=>!onion[2]||(onion[2]==='rote'?/(?:\brot\b|\brote\b|\broten\b)/.test(evidence(row)):/(?:\bgelb\b|\bgelbe\b|\bgelben\b)/.test(evidence(row))));
       // Piece-count stock is never treated as grams without a measured allocation.
-      return {...sumRows(eligible,unit),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',familyMode:mode,stock:null,resolution:'confirmed-variant'};
+      const totals=sumRows(eligible,unit);
+      const unconverted=eligible.some(row=>Number(row.quantity)>0&&quantityInUnit(row,unit).unitMismatch);
+      return {...totals,unitMismatch:totals.unitMismatch||(totals.available<=0&&unconverted),family:true,familyName:mode==='frozen'?'Zwiebeln TK':mode==='fresh'?'Zwiebeln frisch':'Zwiebel',familyMode:mode,stock:null,resolution:'confirmed-variant'};
     }
     return null;
   }

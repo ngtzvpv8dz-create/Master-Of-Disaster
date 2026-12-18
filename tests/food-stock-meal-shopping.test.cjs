@@ -318,5 +318,13 @@ test('Onion regression: singular/plural, label-qualified frozen, zero-stock old 
     assert.equal(shared.resolve({item:{...ingredient('Zwiebeln frisch',30),inventory_id:'dice'},inventoryRows:all}).available,200);
     assert.equal(shared.resolve({item:ingredient('Lauchzwiebeln',30),inventoryRows:rows}).available,500);
     assert.equal(shared.resolve({item:ingredient('Zwiebelpulver',30),inventoryRows:rows}).available,500);
+    const freshOnly=rows.map(row=>row.id==='dice'?{...row,quantity:0}:row);
+    const freshInfo=shared.resolve({item:ingredient('Zwiebeln',30),inventoryRows:freshOnly});
+    assert.equal(freshInfo.available,0);
+    assert.equal(freshInfo.unitMismatch,true);
+    setState({inventory:freshOnly,lots:[],products:[],freezer:[],aliases:[]});
+    const html=ingredientListMarkup([ingredient('Zwiebeln',30)]);
+    assert.match(html,/Vorrat vorhanden/);
+    assert.doesNotMatch(html,/Noch nicht im Vorrat vorhanden/);
   }finally{window.__modFoodStockResolverV746=old;}
 });
