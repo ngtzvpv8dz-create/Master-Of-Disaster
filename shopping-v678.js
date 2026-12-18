@@ -1589,6 +1589,31 @@
     return !['haushalt','drogerie','technik','sonstiges','dienstleistung'].includes(String(product.category||'').toLocaleLowerCase('de-DE'));
   }
 
+  function freshOnionLabel(value){
+    const n=String(value||'').toLocaleLowerCase('de-DE');
+    return /(?:^|[\s,·-])(?:speise)?zwiebeln?(?:$|[\s,·-])/.test(n)&&
+      !/(lauchzwiebel|frühlingszwiebel|fruehlingszwiebel|schalott|zwiebelpulver|röstzwiebel|roestzwiebel|zwiebelmett|zwiebelgranulat|zwiebelpaste|zwiebelsauce|zwiebelwürfel|zwiebelscheiben|\btk\b|tiefgekühlt|tiefgefroren|gefroren)/.test(n);
+  }
+  function onionPurchaseNeedsWeights(product,label=''){
+    const stock=(state.food?.inventory||[]).find(row=>String(row.id)===String(product?.inventory_id||''));
+    const evidence=stock?[stock.name,stock.family_name,stock.catalog_variant_label].filter(Boolean).join(' '):
+      product?[product.product_name,product.variant].filter(Boolean).join(' '):label;
+    return freshOnionLabel(evidence)&&(!stock||String(stock.unit).toLocaleLowerCase('de-DE')==='stück');
+  }
+  function onionWeightsValid(weights,quantity,unit){
+    return String(unit||'').toLocaleLowerCase('de-DE')==='stück'&&Number.isInteger(Number(quantity))&&Number(quantity)>0&&
+      Array.isArray(weights)&&weights.length===Number(quantity)&&weights.every(w=>typeof w==='number'&&Number.isFinite(w)&&w>0);
+  }
+  function onionWeightMarkup(data={},attr='data-onion-weights'){
+    const weights=data.actual_piece_weights_g||data.individual_gross_piece_weights_g||[];
+    return '<label class="shopping-purchase-weight-v756">Zwiebeln einzeln wiegen (g brutto)<input '+attr+' value="'+esc(Array.isArray(weights)?weights.join('; '):'')+'" placeholder="z. B. 175; 137; 105"><small>Ein Gewicht je Stück, mit Semikolon getrennt. Mit Schale, ohne Verpackung. Menge in Stück.</small></label>';
+  }
+  function parseOnionWeights(raw,quantity,unit){
+    const weights=String(raw||'').trim().split(/[;\s]+/).filter(Boolean).map(value=>Number(value.replace(',','.')));
+    if(!onionWeightsValid(weights,quantity,unit))throw new Error('Zwiebeln: Bitte die ganze Stückzahl und exakt ein positives gewogenes Bruttogewicht je Stück eintragen (z. B. 175; 137; 105).');
+    return weights;
+  }
+
   function purchaseDetailsForReview(review,candidate){
     const item=checkoutItemForReview(review);
     const productData=candidate?.product_data||{};
@@ -1604,12 +1629,16 @@
     if(Number(purchaseData.piece_count)>0)parts.push(fmtQty(purchaseData.piece_count,'Stück'));
     if(Number(purchaseData.inner_units_total)>0)parts.push(shoppingPackageSummary(purchaseData));
     if(Number(purchaseData.estimated_total_weight_g)>0)parts.push('ca. '+fmtQty(purchaseData.estimated_total_weight_g,'g'));
+    const onionWeights=purchaseData.actual_piece_weights_g||purchaseData.individual_gross_piece_weights_g;
+    const onionReady=!onionPurchaseNeedsWeights(candidate,review?.receipt_label)||onionWeightsValid(onionWeights,item?.quantity,item?.unit);
+    if(Array.isArray(onionWeights)&&onionWeights.length)parts.push('Einzelgewichte brutto: '+onionWeights.map(w=>fmtQty(w,'g')).join(' · '));
+    if(!onionReady)parts.push('Einzelgewichte der Zwiebeln fehlen');
     if(status==='date'&&item?.best_before_date)parts.push('MHD '+fmtDate(item.best_before_date));
     else if(status==='none')parts.push('kein MHD vorhanden');
     else if(tracksFoodInventory(candidate))parts.push('MHD offen');
     return {
       item,purchaseData,status,innerCount,innerQty,innerUnit,
-      ready:!tracksFoodInventory(candidate)||status==='date'||status==='none',
+      ready:(!tracksFoodInventory(candidate)||status==='date'||status==='none')&&onionReady,
       summary:parts.join(' · ')
     };
   }
@@ -1684,6 +1713,7 @@
         +'<label>Einzelpackungen<input data-purchase-packages type="number" min="1" step="1" inputmode="numeric" value="'+esc(packageCount)+'"></label>'
       +'</div>'
       +weight
+      +(onionPurchaseNeedsWeights(candidate,review.receipt_label)?onionWeightMarkup(oldPurchase,'data-purchase-onion-weights'):'')
       +'<fieldset class="shopping-purchase-mhd-v756"><legend>MHD</legend>'
         +'<label class="shopping-purchase-mhd-choice-v756"><input type="radio" name="purchaseMhdMode" value="date" '+(mhdStatus==='date'?'checked':'')+'><span>MHD vorhanden</span></label>'
         +'<input data-purchase-mhd-date type="date" value="'+esc(mhdDate)+'">'
@@ -1716,6 +1746,7 @@
         if(mode==='date'&&!date)throw new Error('Bitte das MHD-Datum eintragen.');
 
         const purchaseData={...oldPurchase};
+        if(onionPurchaseNeedsWeights(candidate,review.receipt_label))purchaseData.actual_piece_weights_g=parseOnionWeights(form.querySelector('[data-purchase-onion-weights]')?.value,q,u);
         if(weightKeys.length){
           const selected=form.querySelector('input[name="purchaseWeightClass"]:checked')?.value||'';
           if(!selected)throw new Error('Bitte die Gewichtsklasse auswählen.');
@@ -2489,6 +2520,7 @@
           +'<label>Gekauft<input data-checkout-qty type="number" min="0" step="0.01" inputmode="decimal" value="'+esc(isNewArticlePending(item)?'':item.plannedQuantity??'')+'" placeholder="'+(isNewArticlePending(item)?'Daten später':'')+'"></label>'
           +'<label>Einheit<input data-checkout-unit value="'+esc(isNewArticlePending(item)?'':item.plannedUnit||'')+'" placeholder="Stück, g, ml …"></label>'
           +'</div>'
+          +((onionPurchaseNeedsWeights(product,item.label)||freshOnionLabel(item.label))?onionWeightMarkup(item.purchaseData||{},'data-checkout-onion-weights'):'')
           +(item.substitutionId||item.source==='general'
             ?'<details class="shopping-extra-details-v813" '+(Object.keys(item.purchaseData||{}).length?'open':'')+'><summary>Zusätzliche Mengen & Verpackung</summary>'+shoppingExtraFieldsHtml(item.purchaseData||{})+'</details>'
             :'')
@@ -2579,6 +2611,9 @@
             ?parseShoppingExtraData(shoppingExtraInputValues(node),quantity,unit,base.purchaseData||{})
             :{...(base.purchaseData||{})};
           if(productId)delete purchaseData.new_article_pending;
+          const onionField=node.querySelector('[data-checkout-onion-weights]');
+          if(onionPurchaseNeedsWeights(product,base.label)&&!deferred)purchaseData.actual_piece_weights_g=parseOnionWeights(onionField?.value,quantity,unit);
+          else if(onionField?.value&&String(unit||'').toLocaleLowerCase('de-DE')==='stück')purchaseData.actual_piece_weights_g=parseOnionWeights(onionField.value,quantity,unit);
           return {
             ...base,quantity,unit,packageCount,bestBefore,productId,inventoryId,lots,purchaseData,
             note:[base.note,lots.some(lot=>lot.bestBefore)?'MHD beim Kauf chargenbezogen bestätigt.':null].filter(Boolean).join(' · ')||null
