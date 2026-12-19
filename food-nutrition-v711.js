@@ -686,8 +686,9 @@
       if(text(meal.status)!=='planned'||meal.inventory_booked_at)continue;
 
       const perIngredient=new Map();
-      const items=[...(meal.food_meal_ingredients||[])].sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0));
+      const items=[...withPreparedNutrition(meal.food_meal_ingredients||[],meal)].sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0));
       for(const item of items){
+        if(number(item.prebooked_basis_amount)>0)continue;
         // Explicitly chosen stock is authoritative; never reserve a second,
         // potentially different generic variant for the same ingredient.
         if(reserveConfirmedAllocation(item,quantities,data))continue;
@@ -807,6 +808,7 @@
     return /sojasauce|sojasoße|sojasosse/i.test(String(name||''))?1.08:null;
   }
   function basisAmount(item,source){
+    if(item?.prepared_nutrition_per_100&&number(item.prebooked_basis_amount)>0)return number(item.prebooked_basis_amount);
     const qty=number(item?.quantity);
     if(qty===null||qty<0)return null;
     const unit=text(item?.unit);
@@ -1594,7 +1596,7 @@
       if(String(meal.status)!=='planned'||String(meal.meal_date)<String(fromDate))continue;
       const context=plan.contexts.get(String(meal.id))||data;
       const allocations=plan.allocations.get(String(meal.id))||null;
-      inspect('meal',meal,meal.food_meal_ingredients||[],context,allocations);
+      inspect('meal',meal,withPreparedNutrition(meal.food_meal_ingredients||[],meal),context,allocations);
     }
     // Real, currently usable packaging variants get checked even if not used
     // in any recipe yet. Ignore archived brands, zero stock and unrelated lots.
@@ -1769,10 +1771,24 @@
     return {complete:true,kcal,protein,fat:null,carbs:null,estimated:true,missing:[]};
   }
   function withPreparedNutrition(items,meal){
+    // Ingredients already booked during prep use their saved total measurement,
+    // not the weight of an unrelated fruit still in stock.
+    const prebooked=meal?.prebooked_nutrition_sources??meal?.cooking_instructions_override?.prebooked_nutrition_sources;
+    if(Array.isArray(prebooked))items=items.map(item=>{
+      const matches=prebooked.filter(s=>s?.prebooked===true&&item.id&&
+        String(s.ingredient_id)===String(item.id)&&String(s.inventory_id||'')===String(item.inventory_id||'')&&
+        text(s.unit)===text(item.unit)&&number(s.quantity)===number(item.quantity)&&
+        s.product_id&&s.lot_id&&s.nutrition_per_100&&number(s.basis_amount)>0&&
+        text(s.basis_unit)===(text(s.nutrition_per_100.basis)==='per 100 ml'?'ml':'g'));
+      if(matches.length!==1)return item;
+      const s=matches[0];
+      return {...item,prepared_nutrition_per_100:s.nutrition_per_100,prebooked_basis_amount:number(s.basis_amount)};
+    });
     if(text(meal?.status)!=='completed')return items;
     const sources=meal?.prepared_sources_snapshot?.sources;
     if(!Array.isArray(sources))return items;
     return items.map(item=>{
+      if(number(item.prebooked_basis_amount)>0)return item;
       // Attach the exact nutrition profile of every consumed lot to its saved
       // allocation. Never depend on today's remaining stock or product catalog.
       const parts=Array.isArray(item.allocation_override)?item.allocation_override:null;
@@ -2126,7 +2142,7 @@
     const to=plusDays(todayIso(),60);
     const results=await Promise.all([
       supabase.from('food_recipes').select('id,title,servings,calories_kcal_per_serving,protein_g_per_serving,food_recipe_ingredients(id,recipe_id,name,label,quantity,unit,sort_order,inventory_id)').eq('active',true),
-      supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,inventory_booked_at,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,calories_kcal_per_serving_override,prepared_sources_snapshot,note,food_meal_ingredients(id,name,label,quantity,unit,sort_order,inventory_id,allocation_override,eaten_only_extra,explicit_stock_selection)').gte('meal_date',from).lte('meal_date',to),
+      supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,inventory_booked_at,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,calories_kcal_per_serving_override,prepared_sources_snapshot,prebooked_nutrition_sources:cooking_instructions_override->prebooked_nutrition_sources,note,food_meal_ingredients(id,name,label,quantity,unit,sort_order,inventory_id,allocation_override,eaten_only_extra,explicit_stock_selection)').gte('meal_date',from).lte('meal_date',to),
       supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_variant_label,catalog_group_label,quantity,unit,note,is_active,sort_order').eq('is_active',true),
       supabase.from('shopping_products').select('id,inventory_id,brand,product_name,variant,package_quantity,package_unit,nutrition_per_100,product_data,servings_per_package,serving_quantity,serving_unit,active'),
       supabase.from('food_inventory_lots').select('id,product_id,inventory_id,best_before_date,purchased_on,created_at,storage_location,unopened_packages,opened_remaining_quantity,opened_remaining_unit,package_quantity,package_unit,batch_data'),

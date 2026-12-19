@@ -93,6 +93,7 @@ jobs:
             node --check "$f"
           done
           node --check food-nutrition-v711.js
+          node tests/food-prebooked-nutrition-regression.cjs
           node --check food-extra-snacks-v828.js
           node tests/food-ingredient-provenance-v837.test.cjs
           node --test tests/food-provenance-v837.test.cjs
