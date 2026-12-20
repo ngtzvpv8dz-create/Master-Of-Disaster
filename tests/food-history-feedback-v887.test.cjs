@@ -72,7 +72,7 @@ test('Extras are cloud-sourced and paginated rather than inferred from meal assi
   assert.match(food,/loadExtraHistory\(supabase,user\.id\)/);
   assert.match(food,/from\('food_extra_consumptions'\)/);
   assert.match(food,/range\(offset,offset\+pageSize-1\)/);
-  assert.match(food,/extras:take\('extras',13,rows=>rows\)/);
+  assert.match(food,/extras:\(\)=>safeQuery\('Zusatzverzehr-Historie'/);
   assert.match(loader,/food-v544\.js\?v=\d+-/);
   assert.match(css,/food-history-extra-v887/);
 });

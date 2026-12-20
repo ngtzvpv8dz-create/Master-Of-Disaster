@@ -18,7 +18,10 @@
   const MEAL_ICONS={breakfast:'☀',snack:'●',lunch:'◒',dinner:'☾'};
   let activeTab='today';
   let activeRecipeCategory='breakfast';
-  let loadPromise=null;
+  let loadEpoch=0;
+  let sourceRequests=new Map();
+  let sourceOwner=null;
+  let tabProgress=new Map();
   let renderSerial=0;
   let state=null;
   let plannedAllocationCacheState=null;
@@ -33,6 +36,14 @@
   // The outer deadline must exceed session + longest bounded source deadline.
   const FOOD_LOAD_TIMEOUT_MS=SESSION_TIMEOUT_MS+LONG_REQUEST_TIMEOUT_MS+5000;
   const SOURCE_KEYS=['meals','inventory','aliases','lots','recipes','shopping','cart','leftovers','products','intakes','freezer','mealPrepFreezer','pendingCheckout','extras','prepChecks','preferences','ingredientIdentities','extraShoppingDays','onionPlan'];
+  // Shared meal/stock inputs can be reused; History and checkout are not
+  // requested as a side effect of opening Today. Each tab owns its paint/status.
+  const PREP_SOURCES=SOURCE_KEYS.filter(key=>!['extras','shopping','cart','pendingCheckout','extraShoppingDays'].includes(key));
+  const SHOPPING_SOURCES=SOURCE_KEYS.filter(key=>key!=='extras');
+  const FOOD_TAB_SOURCES={
+    today:PREP_SOURCES,plan:SHOPPING_SOURCES,inventory:PREP_SOURCES,
+    recipes:PREP_SOURCES,history:[...PREP_SOURCES,'extras'],shopping:SHOPPING_SOURCES
+  };
   let sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
   let cloudIssues=[];
   const cardArcs=new Map();
@@ -744,7 +755,8 @@
 
   function unavailableSnapshot(message){
     cloudIssues=[message];
-    return Object.fromEntries(SOURCE_KEYS.map(key=>[key,keepOrFallback(key)]));
+    state=Object.fromEntries(SOURCE_KEYS.map(key=>[key,keepOrFallback(key)]));
+    return state;
   }
 
   async function safeQuery(key,promise,timeoutMs=REQUEST_TIMEOUT_MS){
@@ -820,85 +832,112 @@
     if(!session?.error&&session?.data?.session?.user?.id===userId&&todayIso()===date)show(result.data);
   }
 
-  async function remoteData(showToday){
+  async function load(showToday,tab='shopping',onSource=null){
+    const epoch=loadEpoch;
+    const keys=FOOD_TAB_SOURCES[tab]||FOOD_TAB_SOURCES.today;
     const supabase=client();
     if(!supabase)return unavailableSnapshot('Cloud-Verbindung fehlt.');
     let session;
     try{
       session=await withTimeout(supabase.auth.getSession(),'Anmeldung',SESSION_TIMEOUT_MS);
     }catch(error){
-      console.warn('V548 FOOD Sitzung nicht rechtzeitig verfügbar.',error);
+      if(epoch!==loadEpoch)return state;
       return unavailableSnapshot('Cloud-Sitzung antwortet gerade nicht.');
     }
     const user=session?.data?.session?.user;
-    if(session?.error||!user?.id)return unavailableSnapshot('Cloud-Sitzung ist nicht verfügbar.');
-
-    if(showToday)void loadTodayPreview(supabase,user.id,showToday).catch(()=>{});
-    const results=await Promise.all([
-      safeQuery('Mahlzeiten',supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,note,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,prepared_at,inventory_booked_at,prepared_sources_snapshot,calories_kcal_per_serving_override,rating,rating_updated_at,rating_note,cooking_instructions_override,food_meal_ingredients(id,name,label,quantity,unit,quantity_confirmed,sort_order,inventory_id,thaw_started_at,allocation_override,eaten_only_extra,explicit_stock_selection)').lte('meal_date',planningHorizonIso()).order('meal_date').order('sort_order')),
-      safeQuery('Vorrat',supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_group_label,catalog_variant_label,quantity,unit,quantity_label,forecast_label,tone,note,sort_order,is_active,opened,use_priority,pending_weighing,shopping_excluded').order('sort_order')),
-      safeQuery('Vorratsaliase',supabase.from('food_inventory_aliases').select('id,inventory_id,alias').order('alias')),
-      safeQuery('Bestandschargen',supabase.from('food_inventory_lots').select('id,inventory_id,product_id,best_before_date,unopened_packages,opened_packages,opened_remaining_quantity,opened_remaining_unit,package_quantity,package_unit,storage_location,purchased_on,package_label,note,batch_data,created_at,updated_at,best_before_label').order('created_at')),
-      safeQuery('Rezepte',supabase.from('food_recipes').select('id,title,meal_type,description,servings,prep_minutes,difficulty,instructions,display_note,rating,rating_updated_at,rating_note,calories_kcal_per_serving,protein_g_per_serving,carbs_g_per_serving,fat_g_per_serving,food_recipe_ingredients(id,name,label,quantity,unit,sort_order,inventory_id)').eq('active',true).order('title')),
-      safeQuery('Einkauf',supabase.from('food_shopping_items').select('id,label,quantity,unit,checked,created_at').order('created_at')),
-      safeQuery('Einkaufswagen',supabase.from('food_shopping_cart_state').select('id,shopping_key,added_at').order('added_at')),
-      safeQuery('Restportionen',supabase.from('food_leftovers').select('id,recipe_id,source_meal_id,available_servings,original_servings,status,note,created_at,food_recipes(title,meal_type)').eq('status','available').gt('available_servings',0).order('created_at',{ascending:false})),
-      safeQuery('Produktstamm',supabase.from('shopping_products').select('id,inventory_id,category,brand,product_name,variant,barcode,active,package_quantity,package_unit,product_data')),
-      safeQuery('Kreatin-Einnahmen',supabase.from('food_creatine_intakes').select('id,intake_date,inventory_id,inventory_name,variant_label,quantity_g,creatine_g,confirmed_at').gte('intake_date',plusDays(todayIso(),-180)).lte('intake_date',planningHorizonIso()).order('intake_date',{ascending:false})),
-      safeQuery('Gefrierportionen',supabase.from('food_freezer_portions').select('id,inventory_id,product_id,source_lot_id,frozen_lot_id,meal_ingredient_id,quantity,unit,status,needed_on,label,note,origin_lot_snapshot,frozen_at,thaw_started_at,thawed_at').neq('status','cancelled').order('needed_on',{ascending:true,nullsFirst:false})),
-      safeQuery('TK-Meal-Prep',supabase.from('food_mealprep_freezer_portions').select('id,leftover_id,meal_id,servings,status,frozen_on,needed_on,thaw_started_at,thawed_at,note,created_at').in('status',['frozen','thawing','thawed']).order('needed_on',{ascending:true,nullsFirst:false})),
-      safeQuery('Offene Einkaufsbuchungen',supabase.from('shopping_checkout_items').select('id,label,inventory_id,product_id,quantity,unit,checkout_id,best_before_date,inventory_applied_at,shopping_checkouts!inner(status)').is('inventory_applied_at',null).eq('shopping_checkouts.status','review').gte('created_at',plusDays(todayIso(),-3))),
-      safeQuery('Zusatzverzehr-Historie',loadExtraHistory(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zubereitungs-Checkliste',loadPrepChecks(supabase),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zutatenvorlieben',supabase.from('food_ingredient_preferences').select('id,ingredient_name,preference,note').eq('is_current_selection',true).order('ingredient_name'),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
-      safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date')),
-      safeQuery('Gewogene Zwiebel-Einzelstücke',supabase.rpc('food_onion_piece_plan_v967'),LONG_REQUEST_TIMEOUT_MS)
-    ]);
-
-    cloudIssues=[];
-    function take(key,index,transform){
-      const result=results[index];
-      if(!result?.error){
-        sourceState[key]='cloud';
-        return transform(result.data||[]);
-      }
-      console.warn('V548 FOOD '+key+' nicht aktualisiert.',result.error);
-      cloudIssues.push(key+': '+(result.error?.message||'Cloud-Anfrage fehlgeschlagen'));
-      return keepOrFallback(key);
+    if(epoch!==loadEpoch)return state;
+    if(session?.error||!user?.id){
+      state=null;
+      sourceOwner=null;
+      sourceRequests.clear();
+      return unavailableSnapshot('Cloud-Sitzung ist nicht verfügbar.');
     }
-
-    return {
-      meals:take('meals',0,flattenMeals),
-      inventory:take('inventory',1,rows=>rows),
-      aliases:take('aliases',2,rows=>rows),
-      lots:take('lots',3,rows=>rows),
-      recipes:take('recipes',4,rows=>rows),
-      shopping:take('shopping',5,rows=>rows),
-      cart:take('cart',6,rows=>rows),
-      leftovers:take('leftovers',7,rows=>rows),
-      products:take('products',8,rows=>rows),
-      intakes:take('intakes',9,rows=>rows),
-      freezer:take('freezer',10,rows=>rows),
-      mealPrepFreezer:take('mealPrepFreezer',11,rows=>rows),
-      pendingCheckout:take('pendingCheckout',12,rows=>rows),
-      extras:take('extras',13,rows=>rows),
-      prepChecks:take('prepChecks',14,rows=>rows),
-      preferences:take('preferences',15,rows=>rows),
-      ingredientIdentities:take('ingredientIdentities',16,rows=>rows),
-      extraShoppingDays:take('extraShoppingDays',17,rows=>rows),
-      onionPlan:take('onionPlan',18,result=>result&&Array.isArray(result.pieces)&&result.projections?[result]:[])
+    if(sourceOwner!==user.id){
+      state=null;
+      sourceRequests=new Map();
+      sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
+      sourceOwner=user.id;
+      for(const loadedTab of tabProgress.keys())if(loadedTab!==tab)tabProgress.delete(loadedTab);
+    }
+    if(showToday&&!sourceRequests.has('meals'))void loadTodayPreview(supabase,user.id,showToday).catch(()=>{});
+    const queries={
+      meals:()=>safeQuery('Mahlzeiten',supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,note,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,prepared_at,inventory_booked_at,prepared_sources_snapshot,calories_kcal_per_serving_override,rating,rating_updated_at,rating_note,cooking_instructions_override,food_meal_ingredients(id,name,label,quantity,unit,quantity_confirmed,sort_order,inventory_id,thaw_started_at,allocation_override,eaten_only_extra,explicit_stock_selection)').lte('meal_date',planningHorizonIso()).order('meal_date').order('sort_order')),
+      inventory:()=>safeQuery('Vorrat',supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_group_label,catalog_variant_label,quantity,unit,quantity_label,forecast_label,tone,note,sort_order,is_active,opened,use_priority,pending_weighing,shopping_excluded').order('sort_order')),
+      aliases:()=>safeQuery('Vorratsaliase',supabase.from('food_inventory_aliases').select('id,inventory_id,alias').order('alias')),
+      lots:()=>safeQuery('Bestandschargen',supabase.from('food_inventory_lots').select('id,inventory_id,product_id,best_before_date,unopened_packages,opened_packages,opened_remaining_quantity,opened_remaining_unit,package_quantity,package_unit,storage_location,purchased_on,package_label,note,batch_data,created_at,updated_at,best_before_label').order('created_at')),
+      recipes:()=>safeQuery('Rezepte',supabase.from('food_recipes').select('id,title,meal_type,description,servings,prep_minutes,difficulty,instructions,display_note,rating,rating_updated_at,rating_note,calories_kcal_per_serving,protein_g_per_serving,carbs_g_per_serving,fat_g_per_serving,food_recipe_ingredients(id,name,label,quantity,unit,sort_order,inventory_id)').eq('active',true).order('title')),
+      shopping:()=>safeQuery('Einkauf',supabase.from('food_shopping_items').select('id,label,quantity,unit,checked,created_at').order('created_at')),
+      cart:()=>safeQuery('Einkaufswagen',supabase.from('food_shopping_cart_state').select('id,shopping_key,added_at').order('added_at')),
+      leftovers:()=>safeQuery('Restportionen',supabase.from('food_leftovers').select('id,recipe_id,source_meal_id,available_servings,original_servings,status,note,created_at,food_recipes(title,meal_type)').eq('status','available').gt('available_servings',0).order('created_at',{ascending:false})),
+      products:()=>safeQuery('Produktstamm',supabase.from('shopping_products').select('id,inventory_id,category,brand,product_name,variant,barcode,active,package_quantity,package_unit,product_data')),
+      intakes:()=>safeQuery('Kreatin-Einnahmen',supabase.from('food_creatine_intakes').select('id,intake_date,inventory_id,inventory_name,variant_label,quantity_g,creatine_g,confirmed_at').gte('intake_date',plusDays(todayIso(),-180)).lte('intake_date',planningHorizonIso()).order('intake_date',{ascending:false})),
+      freezer:()=>safeQuery('Gefrierportionen',supabase.from('food_freezer_portions').select('id,inventory_id,product_id,source_lot_id,frozen_lot_id,meal_ingredient_id,quantity,unit,status,needed_on,label,note,origin_lot_snapshot,frozen_at,thaw_started_at,thawed_at').neq('status','cancelled').order('needed_on',{ascending:true,nullsFirst:false})),
+      mealPrepFreezer:()=>safeQuery('TK-Meal-Prep',supabase.from('food_mealprep_freezer_portions').select('id,leftover_id,meal_id,servings,status,frozen_on,needed_on,thaw_started_at,thawed_at,note,created_at').in('status',['frozen','thawing','thawed']).order('needed_on',{ascending:true,nullsFirst:false})),
+      pendingCheckout:()=>safeQuery('Offene Einkaufsbuchungen',supabase.from('shopping_checkout_items').select('id,label,inventory_id,product_id,quantity,unit,checkout_id,best_before_date,inventory_applied_at,shopping_checkouts!inner(status)').is('inventory_applied_at',null).eq('shopping_checkouts.status','review').gte('created_at',plusDays(todayIso(),-3))),
+      extras:()=>safeQuery('Zusatzverzehr-Historie',loadExtraHistory(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
+      prepChecks:()=>safeQuery('Zubereitungs-Checkliste',loadPrepChecks(supabase),LONG_REQUEST_TIMEOUT_MS),
+      preferences:()=>safeQuery('Zutatenvorlieben',supabase.from('food_ingredient_preferences').select('id,ingredient_name,preference,note').eq('is_current_selection',true).order('ingredient_name'),LONG_REQUEST_TIMEOUT_MS),
+      ingredientIdentities:()=>safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
+      extraShoppingDays:()=>safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date')),
+      onionPlan:()=>safeQuery('Gewogene Zwiebel-Einzelstücke',supabase.rpc('food_onion_piece_plan_v967'),LONG_REQUEST_TIMEOUT_MS),
     };
+    const requests=sourceRequests;
+    const results=await Promise.all(keys.map(key=>{
+      if(!requests.has(key)){
+        requests.set(key,Promise.resolve().then(queries[key]).catch(error=>({data:null,error})));
+      }
+      return requests.get(key).then(result=>{
+        if(!result?.error)onSource?.(key);
+        return result;
+      });
+    }));
+    if(epoch!==loadEpoch)return state;
+    const next=Object.fromEntries(SOURCE_KEYS.map(key=>[key,state?.[key]||[]]));
+    cloudIssues=[];
+    keys.forEach((key,index)=>{
+      const result=results[index];
+      if(result?.error){
+        cloudIssues.push(key+': '+(result.error?.message||'Cloud-Anfrage fehlgeschlagen'));
+        next[key]=keepOrFallback(key);
+        return;
+      }
+      sourceState[key]='cloud';
+      const rows=result?.data||[];
+      next[key]=key==='meals'?flattenMeals(rows):key==='onionPlan'?(Array.isArray(rows.pieces)&&rows.projections?[rows]:[]):rows;
+    });
+    state=next;
+    return state;
   }
 
-  async function load(showToday){
-    if(loadPromise)return loadPromise;
-    loadPromise=remoteData(showToday).catch(error=>{
-      console.warn('V548 FOOD Cloud-Daten nicht erreichbar.',error);
-      return unavailableSnapshot(error?.message||'Cloud-Daten konnten nicht geladen werden.');
+  function invalidateLoad(){
+    loadEpoch++;
+    sourceRequests=new Map();
+    tabProgress=new Map();
+  }
+
+  function progressMarkup(tab){
+    const value=tabProgress.get(tab);
+    const pct=value?.ready?100:Math.min(99,Math.floor(100*(value?.loaded.size||0)/FOOD_TAB_SOURCES[tab].length));
+    return '<small class="food-tab-progress-v971" data-food-tab-progress="'+tab+'"'+(value?.pending?' data-loading':'')+
+      ' aria-label="'+pct+' Prozent'+(value?.pending?', lädt':value?.ready?', geladen':value?.error?', nicht vollständig geladen':', nicht geladen')+'">'+
+      (value?.pending?'<i aria-hidden="true"></i>':'')+pct+' %</small>';
+  }
+
+  function wireTabs(root){
+    root.querySelectorAll('[data-food-tab]').forEach(button=>{
+      button.onclick=()=>{
+        const tab=button.dataset.foodTab;
+        if(activeTab===tab&&tabProgress.get(tab)?.pending)return;
+        activeTab=tab;
+        render();
+        root.querySelector('[data-food-tab="'+tab+'"]')?.focus({preventScroll:true});
+      };
     });
-    state=await loadPromise;
-    return state;
+  }
+
+  function syncProgress(root,tab){
+    const el=root?.querySelector('[data-food-tab-progress="'+tab+'"]');
+    if(el)el.outerHTML=progressMarkup(tab);
   }
 
   function cloudNotice(){
@@ -911,8 +950,8 @@
   }
 
   function shell(){
-    return '<div class="food-hero-v544"><div><span class="food-kicker-v544">TAGESKÜCHE</span><h2>Was ist heute dran?</h2><p>Dein Plan, dein Vorrat und die nächsten Mahlzeiten – klar getrennt und direkt bedienbar.</p></div><div class="food-date-v544"><strong>'+new Date().getDate()+'</strong><span>'+new Intl.DateTimeFormat('de-DE',{month:'short',timeZone:'Europe/Berlin'}).format(new Date()).replace('.','').toUpperCase()+'</span></div></div>'+
-      '<nav class="food-nav-v544" aria-label="FOOD Bereiche">'+TABS.map(tab=>'<button type="button" data-food-tab="'+tab+'" class="'+(tab===activeTab?'active':'')+'" aria-pressed="'+(tab===activeTab)+'">'+LABELS[tab]+'</button>').join('')+'</nav>'+
+    return '<div class="food-hero-v544"><div><span class="food-kicker-v544">TAGESKÜCHE</span><h2>Was ist heute dran?</h2></div><div class="food-date-v544"><strong>'+new Date().getDate()+'</strong><span>'+new Intl.DateTimeFormat('de-DE',{month:'short',timeZone:'Europe/Berlin'}).format(new Date()).replace('.','').toUpperCase()+'</span></div></div>'+
+      '<nav class="food-nav-v544" aria-label="FOOD Bereiche">'+TABS.map(tab=>'<button type="button" data-food-tab="'+tab+'" class="'+(tab===activeTab?'active':'')+'" aria-pressed="'+(tab===activeTab)+'">'+LABELS[tab]+progressMarkup(tab)+'</button>').join('')+'</nav>'+
       '<div class="food-content-v544"><div class="food-loading-v544">FOOD wird gedeckt …</div></div>';
   }
 
@@ -2308,7 +2347,7 @@
     if(Number(result.data?.linked_portions_started)>0){
       // A concurrent client linked physical lots after this view was loaded.
       // Refresh only in this exceptional case; do not infer unspecified lot IDs.
-      loadPromise=null;
+      invalidateLoad();
       await render();
       return stamp;
     }
@@ -3224,10 +3263,10 @@
           p_portion_id:result.data,p_action:'start_thaw'
         });
         if(thaw.error){
-          loadPromise=null;await render();
+          invalidateLoad();await render();
           throw new Error('Teilstück zugeordnet, aber Auftau-Start nicht gespeichert: '+thaw.error.message);
         }
-        loadPromise=null;await render();
+        invalidateLoad();await render();
       });
     const lotField=modal?.querySelector('[name="lot"]');
     const amountField=modal?.querySelector('[name="quantity"]');
@@ -3416,7 +3455,7 @@
           p_note:null,p_meal_ingredient_id:mealId||null
         });
         if(result.error)throw result.error;
-        loadPromise=null;await render();
+        invalidateLoad();await render();
       });
     const lotField=modal?.querySelector('[name="lot"]');
     const mealField=modal?.querySelector('[name="meal_ingredient_id"]');
@@ -3497,7 +3536,7 @@
           });
           if(move.error)throw new Error('Portion vorgemerkt; Auftau-Start nicht bestätigt: '+move.error.message);
         }
-        loadPromise=null;await render();
+        invalidateLoad();await render();
       });
     const select=modal?.querySelector('[name="meal_ingredient_id"]');
     const qty=modal?.querySelector('[name="quantity"]');
@@ -3571,7 +3610,7 @@
         }
         throw result.error;
       }
-      loadPromise=null;
+      invalidateLoad();
       await render();
     });
     const input=modal?.querySelector('[name="measured"]');
@@ -3608,7 +3647,7 @@
         const supabase=client();if(!supabase)throw new Error('Keine Cloud-Verbindung.');
         const result=await supabase.rpc('set_food_freezer_due_date',{p_portion_id:id,p_needed_on:String(form.get('date')||'')||null});
         if(result.error)throw result.error;
-        loadPromise=null;await render();
+        invalidateLoad();await render();
       });
   }
 
@@ -3617,7 +3656,7 @@
     const supabase=client();if(!supabase)throw new Error('Keine Cloud-Verbindung.');
     const result=await supabase.rpc('advance_food_freezer_portion',{p_portion_id:id,p_action:action});
     if(result.error)throw result.error;
-    loadPromise=null;await render();
+    invalidateLoad();await render();
   }
 
   async function freezerTrackLot(lotId){
@@ -3625,7 +3664,7 @@
     const supabase=client();if(!supabase)throw new Error('Keine Cloud-Verbindung.');
     const result=await supabase.rpc('track_food_frozen_lot',{p_lot_id:lotId});
     if(result.error)throw result.error;
-    loadPromise=null;await render();
+    invalidateLoad();await render();
   }
 
   function inventoryView(data){
@@ -4599,7 +4638,7 @@
 
   async function mutate(task){
     const result=await task();
-    loadPromise=null;
+    invalidateLoad();
     await render();
     return result;
   }
@@ -6272,7 +6311,7 @@
           :await supabase.rpc('advance_food_mealprep_freezer',{
               p_portion_id:button.dataset.mealprepId,p_action:operation});
         if(response.error)throw response.error;
-        loadPromise=null;await render();
+        invalidateLoad();await render();
       }catch(error){alert(error?.message||'Der Meal-Prep-TK-Status konnte nicht gespeichert werden.');button.disabled=false;}
     }));
     root.querySelector('[data-food-inventory-search]')?.addEventListener('input',event=>{
@@ -6318,7 +6357,7 @@
       try{await confirmCreatineIntake(date,inventoryId);}
       catch(error){
         alert(error?.message||'Kreatin konnte nicht gebucht werden.');
-        loadPromise=null;
+        invalidateLoad();
         await render();
       }
     }));
@@ -6340,7 +6379,7 @@
     root.querySelectorAll('[data-food-open-garlic]').forEach(button=>button.addEventListener('click',()=>openGarlicModal(button.dataset.foodOpenGarlic)));
     root.querySelectorAll('[data-food-garlic-adjust]').forEach(button=>button.addEventListener('click',()=>garlicStockModal()));
     root.querySelectorAll('[data-food-storage]').forEach(button=>button.addEventListener('click',()=>storageModal(button.dataset.foodStorage)));
-    root.querySelectorAll('[data-food-tab]').forEach(button=>button.addEventListener('click',()=>{activeTab=button.dataset.foodTab;render();}));
+    wireTabs(root);
     root.querySelectorAll('[data-food-recipe-category]').forEach(button=>button.addEventListener('click',()=>{
       activeRecipeCategory=String(button.dataset.foodRecipeCategory||'breakfast');
       expandedRecipes.clear();
@@ -6507,7 +6546,7 @@
     root.querySelector('[data-food-add-recipe]')?.addEventListener('click',addRecipeModal);
     root.querySelectorAll('[data-shopping-check]').forEach(button=>button.addEventListener('click',()=>checkShopping(button.dataset.shoppingCheck).catch(error=>alert(error?.message||'Eintrag konnte nicht geändert werden.'))));
     root.querySelectorAll('[data-food-jump]').forEach(button=>button.addEventListener('click',()=>{activeTab=button.dataset.foodJump;render();}));
-    root.querySelector('[data-food-retry]')?.addEventListener('click',()=>{loadPromise=null;render();});
+    root.querySelector('[data-food-retry]')?.addEventListener('click',()=>{invalidateLoad();render();});
   }
 
   function paint(root,data){
@@ -6591,7 +6630,7 @@
       +(meals.length?'<div class="food-section-head-v544"><div><h3>Heute · Notfallansicht (nur lesen)</h3></div></div>'
         +'<div class="food-meal-list-v544">'+list+'</div>'
         :'<p>Keine sicher aus der Cloud geladenen Tagesdaten verfügbar. Bitte erneut laden.</p>');
-    root.querySelector('[data-food-retry]')?.addEventListener('click',()=>{loadPromise=null;render();});
+    root.querySelector('[data-food-retry]')?.addEventListener('click',()=>{invalidateLoad();render();});
   }
 
   function todayPreviewMarkup(meals){
@@ -6607,21 +6646,42 @@
   async function render(){
     const serial=++renderSerial;
     const root=ensureRoot();if(!root)return false;
+    const tab=activeTab;
+    const previous=tabProgress.get(tab);
+    const progress={loaded:new Set(previous?.loaded||[]),pending:!previous?.ready,ready:!!previous?.ready,error:false};
+    tabProgress.set(tab,progress);
     root.innerHTML=shell();
+    wireTabs(root);
     let pending=true;
-    const showToday=activeTab==='today'?meals=>{
+    const showToday=tab==='today'?meals=>{
       if(!pending||serial!==renderSerial||activeTab!=='today'||root.getAttribute('aria-hidden')==='true')return;
       const target=root.querySelector('.food-content-v544');
       if(target)target.innerHTML=todayPreviewMarkup(meals);
     }:null;
+    const epoch=loadEpoch;
     try{
-      const data=await withTimeout(load(showToday),'FOOD-Daten',FOOD_LOAD_TIMEOUT_MS);
+      const data=await withTimeout(load(showToday,tab,key=>{
+        if(loadEpoch!==epoch||tabProgress.get(tab)!==progress)return;
+        progress.loaded.add(key);
+        syncProgress(root,tab);
+      }),'FOOD-Daten',FOOD_LOAD_TIMEOUT_MS);
       pending=false;
-      if(serial!==renderSerial)return false;
-      state=data;
-      return paint(root,data);
+      if(epoch!==loadEpoch||tabProgress.get(tab)!==progress)return false;
+      progress.pending=false;
+      progress.ready=false;
+      progress.error=FOOD_TAB_SOURCES[tab].some(key=>sourceState[key]!=='cloud');
+      if(serial!==renderSerial){progress.ready=!progress.error;syncProgress(root,tab);return false;}
+      const painted=paint(root,data);
+      progress.ready=painted&&!progress.error;
+      syncProgress(root,tab);
+      return painted;
     }catch(error){
       pending=false;
+      if(epoch!==loadEpoch||tabProgress.get(tab)!==progress)return false;
+      progress.pending=false;
+      progress.ready=false;
+      progress.error=true;
+      syncProgress(root,tab);
       if(serial!==renderSerial)return false;
       renderFailure(root,error);
       return false;
@@ -6655,7 +6715,7 @@
     document.body.classList.remove('mod-backstage-v530');
     setSurface(true);
     ensureRoot()?.setAttribute('aria-hidden','false');
-    loadPromise=null;
+    invalidateLoad();
     render();
     window.scrollTo?.({top:0,left:0,behavior:'instant'});
     return 'food';
@@ -6691,9 +6751,8 @@
   },true);
 
   async function getShoppingSnapshot({refresh=false,pendingShoppingKeys=[]}={}){
-    if(refresh)loadPromise=null;
+    if(refresh)invalidateLoad();
     const data=await load();
-    state=data;
     const stockReviews=[];
     const gaps=deriveShopping({...data,pendingShoppingKeys},stockReviews);
     const manualFood=(data.shopping||[]).filter(item=>!item.checked);
@@ -6844,7 +6903,7 @@
 
   const api={
     version:VERSION,open,close,render,
-    reload(){loadPromise=null;return render();},
+    reload(){invalidateLoad();return render();},
     fallbackData:fallback,planningDoesNotConsume:true,receiptExcluded:true,
     getDataSources(){return {...sourceState};},
     getCloudIssues(){return [...cloudIssues];},

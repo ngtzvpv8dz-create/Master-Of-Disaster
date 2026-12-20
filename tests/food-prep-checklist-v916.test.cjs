@@ -57,7 +57,7 @@ test('UI marks checked rows but never treats the marker as consumption',()=>{
   assert.match(food,/food-prep-checked-v915/);
   assert.match(food,/sourceIsReal\('prepChecks'\)/);
   assert.match(css,/\.food-prep-check-v915\[aria-pressed="true"\]/);
-  assert.match(food,/prepChecks:take\('prepChecks',14/);
+  assert.match(food,/prepChecks:\(\)=>safeQuery\('Zubereitungs-Checkliste'/);
   assert.match(food,/async function loadPrepChecks/);
   assert.match(food,/\.range\(offset,offset\+size-1\)/);
 });
