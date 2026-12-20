@@ -52,10 +52,14 @@ const sel='#modFoodV544';
           return query;
         },
         async rpc(name,args){
-          if(name==='advance_food_freezer_portion'){
-            window.__perfFixture.thawCalls.push(args);
-            if(window.__perfFixture.thawCalls.length===1)return {data:null,error:{message:'Fixture writes unavailable'}};
-            return {data:{...portion,status:'thawing',thaw_started_at:new Date().toISOString()},error:null};
+          if(name==='set_food_today_thaw'){
+            const calls=window.__perfFixture.thawCalls;
+            calls.push(args);
+            if(calls.length===1)return {data:null,error:{message:'Fixture writes unavailable'}};
+            if(calls.length===3)return {data:null,error:{message:'Fixture undo temporarily unavailable'}};
+            const undo=Boolean(args.p_undo_started_at), stamp=undo?null:'2026-12-20T20:01:00+00:00';
+            return {data:{...portion,status:undo?'frozen':'thawing',thaw_started_at:stamp,ingredient_thaw_started_at:stamp,
+              storage_location:undo?'Tiefkühler':'Kühlschrank',batch_data:undo?{}:{today_thaw_undo_v971:{location:'Tiefkühler'}}},error:null};
           }
           return {data:name==='food_catalog_identity_snapshot_v1'?{identities:[],positions:[]}:{pieces:[],projections:{}},error:null};
         }
@@ -130,8 +134,20 @@ const sel='#modFoodV544';
     await page.waitForFunction(()=>window.__thawButton.getAttribute('aria-label')==='Auftauen läuft');
     assert.equal(await thaw.isDisabled(),true);
     assert.equal(await thaw.getAttribute('aria-pressed'),'true');
+    const undo=page.getByRole('button',{name:'Auftauen rückgängig'});
+    await undo.waitFor();
+    let alerts=[];
+    page.on('dialog',async dialog=>{if(dialog.type()==='alert')alerts.push(dialog.message());await dialog.accept();});
+    await undo.click();
+    await page.waitForFunction(()=>!document.querySelector('[data-food-thaw-undo]').disabled);
+    assert.deepEqual(alerts,['Fixture undo temporarily unavailable']);
+    await undo.click();
+    await undo.waitFor({state:'detached'});
+    await page.waitForFunction(()=>window.__thawButton.getAttribute('aria-label')==='Auftauen starten');
+    assert.equal(await thaw.isEnabled(),true);
     assert.deepEqual(await page.evaluate(()=>window.__perfFixture.thawCalls),[
-      {p_portion_id:'portion',p_action:'start_thaw'},{p_portion_id:'portion',p_action:'start_thaw'}]);
+      {p_meal_ingredient_id:'i3',p_portion_id:'portion',p_undo_started_at:null},{p_meal_ingredient_id:'i3',p_portion_id:'portion',p_undo_started_at:null},
+      {p_meal_ingredient_id:'i3',p_portion_id:'portion',p_undo_started_at:'2026-12-20T20:01:00+00:00'},{p_meal_ingredient_id:'i3',p_portion_id:'portion',p_undo_started_at:'2026-12-20T20:01:00+00:00'}]);
     assert.equal(await page.evaluate(()=>window.__before.content===document.querySelector('.food-content-v544')&&window.__before.card===document.querySelector('[data-food-meal-card="m3"]')&&window.__thawButton===document.querySelector('[data-food-thaw-start="i3"]')),true);
     await new Promise(resolve=>setTimeout(resolve,300));
     assert.equal(await page.evaluate(()=>window.__perfFixture.events.length),requestCount,'successful thaw does not reload backend data');

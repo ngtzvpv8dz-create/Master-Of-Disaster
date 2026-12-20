@@ -2232,6 +2232,7 @@
         +(task.linkedQuantity>0&&task.missingQuantity>0.000001
             ?'<button type="button" class="food-thaw-more-piece-v836" data-food-freezer-plan-hint="'+esc(task.ingredientId)+'">+ Weiteres Teilstück auswählen ('+esc(fmtQty(task.missingQuantity,task.unit))+')</button>'
             :'')
+        +(todayThawUndoAction(task)?'<button type="button" class="food-thaw-more-piece-v836" data-food-thaw-undo="'+esc(task.ingredientId)+'">Auftauen rückgängig</button>':'')
         +'</div>'
         +'<button type="button" class="food-thaw-thermometer-button-v740 '+(thawing?'is-active-v740':'')+'" data-food-thaw-start="'+esc(task.ingredientId)+'" aria-pressed="'+thawing+'" aria-label="'+(thawed?'Aufgetaut':thawing?'Auftauen läuft':'Auftauen starten')+'" title="'+(thawed?'Aufgetaut':thawing?'Auftauen läuft':'Auftauen starten')+'" '+(thawing||thawed?'disabled':'')+'>'
           +'<span class="food-thaw-thermometer-v740" aria-hidden="true"><i></i></span>'
@@ -2275,31 +2276,41 @@
     button.disabled=next.disabled;
   }
 
-  function storeThawTimestamp(ingredientId,stamp){
-    const row=(state?.meals||[]).flatMap(meal=>meal.ingredients||[])
-      .find(item=>String(item.id)===ingredientId);
-    if(row&&stamp)row.thaw_started_at=row.thaw_started_at||stamp;
+  const todayThawActions=new Map();
+  function todayThawUndoAction(task){
+    if(task.thawedAt)return null;
+    const action=todayThawActions.get(task.ingredientId);
+    if(action&&!action.portionId&&task.thawStartedAt===action.stamp)return action;
+    const matches=(state?.freezer||[]).filter(p=>
+      String(p.meal_ingredient_id)===task.ingredientId&&p.status==='thawing'&&p.thaw_started_at&&
+      (state?.lots||[]).some(l=>String(l.id)===String(p.frozen_lot_id)&&
+        l.batch_data?.today_thaw_undo_v971&&l.storage_location==='Kühlschrank'));
+    // Never choose between multiple eligible portions without explicit selection.
+    const selected=matches.find(p=>String(p.id)===action?.portionId&&p.thaw_started_at===action?.stamp)
+      ||(matches.length===1?matches[0]:null);
+    return selected?{portionId:String(selected.id),stamp:selected.thaw_started_at}:null;
   }
-
-  function storeSelectedThaw(chosen,updated,ingredientId){
-    const stamp=updated?.thaw_started_at;
-    if(!stamp||String(updated?.id)!==String(chosen.id)||
-       updated.status!=='thawing'||String(updated.frozen_lot_id)!==String(chosen.frozen_lot_id))
-      throw new Error('Der Server hat den Auftau-Start nicht eindeutig bestätigt. Bitte Status erneut laden.');
-    const portion=(state?.freezer||[]).find(p=>String(p.id)===String(chosen.id));
-    if(portion?.status==='frozen'){
-      portion.status=updated.status;
-      portion.thaw_started_at=stamp;
-      portion.updated_at=stamp;
+  async function changeTodayThaw(id,portionId,undoStamp){
+    if(!sourceIsReal('meals'))throw new Error('Die Mahlzeitdaten sind nicht sicher synchronisiert.');
+    const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
+    const result=await withTimeout(supabase.rpc('set_food_today_thaw',{
+      p_meal_ingredient_id:id,p_portion_id:portionId,p_undo_started_at:undoStamp
+    }),'Auftaustatus speichern',12000);
+    if(result?.error)throw result.error;
+    const updated=result?.data;
+    if(!updated||!Object.hasOwn(updated,'ingredient_thaw_started_at')||(!undoStamp&&!updated.thaw_started_at)||(undoStamp&&updated.thaw_started_at!==null)||(portionId&&(String(updated.id)!==portionId||updated.status!==(undoStamp?'frozen':'thawing')||!updated.frozen_lot_id)))
+      throw new Error('Der Server hat den Auftaustatus nicht eindeutig bestätigt.');
+    const row=(state?.meals||[]).flatMap(meal=>meal.ingredients||[]).find(item=>String(item.id)===id);
+    if(row)row.thaw_started_at=updated.ingredient_thaw_started_at;
+    if(portionId){
+      const portion=(state?.freezer||[]).find(p=>String(p.id)===portionId);
+      if(portion)Object.assign(portion,{status:updated.status,thaw_started_at:updated.thaw_started_at,updated_at:updated.updated_at});
+      const lot=(state?.lots||[]).find(l=>String(l.id)===String(updated.frozen_lot_id));
+      if(lot)Object.assign(lot,{storage_location:updated.storage_location,batch_data:updated.batch_data,updated_at:updated.updated_at});
     }
-    const lot=(state?.lots||[]).find(l=>String(l.id)===String(updated.frozen_lot_id));
-    if(lot&&frozenStorageLocation(lot.storage_location)){
-      lot.storage_location='Kühlschrank';
-      if(lot.batch_data)lot.batch_data={...lot.batch_data,thaw_started_at:stamp};
-      lot.updated_at=stamp;
-    }
-    storeThawTimestamp(ingredientId,stamp);
-    syncThawReminder(ingredientId);
+    if(undoStamp)todayThawActions.delete(id);
+    else todayThawActions.set(id,{portionId,stamp:updated.thaw_started_at});
+    syncThawReminder(id);
   }
 
   async function startThawing(ingredientId){
@@ -2327,32 +2338,10 @@
         async form=>{
           const chosen=linkedFrozen.find(p=>String(p.id)===String(form.get('portion_id')));
           if(!chosen)throw new Error('Teilstück nicht gefunden.');
-          const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
-          const res=await supabase.rpc('advance_food_freezer_portion',{
-            p_portion_id:chosen.id,p_action:'start_thaw'});
-          if(res.error)throw res.error;
-          storeSelectedThaw(chosen,res.data,id);
+          await changeTodayThaw(id,String(chosen.id),null);
         });
     }
-    const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
-    // Only legacy ingredients without a remaining linked freezer portion use the date-only path.
-    const result=await withTimeout(
-      supabase.rpc('start_food_ingredient_freezer_thaw',{p_meal_ingredient_id:id}),
-      'Auftauen und Vorrat synchronisieren',12000
-    );
-    if(result?.error)throw result.error;
-    const stamp=result.data?.thaw_started_at;
-    if(!stamp)throw new Error('Der Server hat den Auftau-Start nicht eindeutig bestätigt. Bitte Status erneut laden.');
-    storeThawTimestamp(id,stamp);
-    if(Number(result.data?.linked_portions_started)>0){
-      // A concurrent client linked physical lots after this view was loaded.
-      // Refresh only in this exceptional case; do not infer unspecified lot IDs.
-      invalidateLoad();
-      await render();
-      return stamp;
-    }
-    syncThawReminder(id);
-    return stamp;
+    return changeTodayThaw(id,null,null);
   }
 
   // A linked one-meal/one-leftover batch can contain unequal physical servings.
@@ -6440,6 +6429,19 @@
       if(!confirm(isMealPrep?'Diese Meal-Prep-Portion als NICHT GEGESSEN markieren? Keine erneute Zutatenbuchung.':'Diese Mahlzeit als NICHT ZUBEREITET markieren? Keine Zutaten abbuchen und keine Kalorien als gegessen zählen.'))return;
       button.disabled=true;
       try{await skipMeal(id);}catch(error){alert(error?.message||'Ausfall konnte nicht gespeichert werden.');button.disabled=false;}
+    }));
+    root.querySelectorAll('[data-food-thaw-undo]').forEach(button=>button.addEventListener('click',async event=>{
+      event.stopPropagation();
+      const id=String(button.dataset.foodThawUndo);
+      const task=plannedThawTasks().find(item=>item.dueDate===todayIso()&&item.ingredientId===id);
+      const action=task&&todayThawUndoAction(task);
+      if(!action||!confirm('Auftauen nur rückgängig machen, wenn die Portion tatsächlich noch eingefroren ist. Fortfahren?'))return;
+      button.disabled=true;
+      try{
+        await changeTodayThaw(id,action.portionId,action.stamp);
+        [...(ensureRoot()?.querySelectorAll('[data-food-thaw-start]')||[])].find(item=>item.dataset.foodThawStart===id)?.focus({preventScroll:true});
+      }catch(error){alert(error?.message||'Auftauen konnte nicht rückgängig gemacht werden.');}
+      finally{if(button.isConnected)button.disabled=false;}
     }));
     root.querySelectorAll('[data-food-thaw-start]').forEach(button=>button.addEventListener('click',async event=>{
       event.stopPropagation();
