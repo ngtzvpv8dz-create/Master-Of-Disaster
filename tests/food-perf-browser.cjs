@@ -25,12 +25,19 @@ const sel='#modFoodV544';
       const meal=(n,extra={})=>({id:'m'+n,user_id:own,meal_date:today,meal_type:['breakfast','snack','lunch','dinner'][n%4],title:'Fixture meal '+n,status:'planned',prepared_servings:1,sort_order:n,food_meal_ingredients:[{id:'i'+n,name:'Kartoffeln',quantity:100,unit:'g',sort_order:1}],...extra});
       const meals=[...Array.from({length:7},(_,i)=>meal(i+1)),meal(9,{meal_date:next}),meal(10,{user_id:'other-user'})];
       meals[3].recipe_id='fixture-recipe';
+      meals[2].food_meal_ingredients[0]={id:'i3',name:'Rinderhack',inventory_id:'stock',quantity:100,unit:'g',sort_order:1};
+      const stock={id:'stock',name:'Rinderhack',quantity:100,unit:'g',is_active:true};
+      const lot={id:'lot',inventory_id:'stock',storage_location:'Tiefkühler',opened_remaining_quantity:100,opened_remaining_unit:'g'};
+      const portion={id:'portion',meal_ingredient_id:'i3',frozen_lot_id:'lot',inventory_id:'stock',quantity:100,unit:'g',status:'frozen'};
       meals[4].source_meal_id='m3';
+      Object.assign(meals[2],{prepared_servings:2,eaten_servings:1.33});
+      Object.assign(meals[4],{prepared_servings:2,eaten_servings:.67});
+      Object.assign(meals[6],{status:'completed',eaten_servings:1.33,prepared_sources_snapshot:{nutrition_consumed:{kcal:1687,protein_g:80,fat_g:40,carbs_g:100}}});
       const recipe={id:'fixture-recipe',title:'Fixture recipe',meal_type:'dinner',instructions:'Kartoffeln kochen.',active:true,servings:1,food_recipe_ingredients:[]};
       const events=[];
       let release;
       const blocked=new Promise(done=>{release=done;});
-      window.__perfFixture={events,release};
+      window.__perfFixture={events,release,thawCalls:[]};
       window.getSupabaseClient=()=>({
         auth:{getSession:async()=>({data:{session:{user:{id:own}}},error:null})},
         from(table){
@@ -38,13 +45,20 @@ const sel='#modFoodV544';
           const read=async()=>{
             events.push({table,filters:[...filters]});
             if(table==='food_extra_consumptions')await blocked;
-            const rows=table==='food_meals'?meals.filter(x=>x.user_id===own):table==='food_recipes'?[recipe]:[];
+            const rows=table==='food_meals'?meals.filter(x=>x.user_id===own):table==='food_recipes'?[recipe]:table==='food_inventory_overview'?[stock]:table==='food_inventory_lots'?[lot]:table==='food_freezer_portions'?[portion]:[];
             return {data:rows.filter(row=>filters.every(([op,k,v])=>op==='eq'?row[k]===v:op==='lte'?row[k]<=v:true)),error:null};
           };
           const query={select(){return query;},eq(k,v){filters.push(['eq',k,v]);return query;},order(){return query;},limit(){return query;},gte(){return query;},gt(){return query;},lt(){return query;},lte(k,v){filters.push(['lte',k,v]);return query;},neq(){return query;},in(){return query;},is(){return query;},range(){return read();},then(resolve,reject){return read().then(resolve,reject);}};
           return query;
         },
-        async rpc(name){return {data:name==='food_catalog_identity_snapshot_v1'?{identities:[],positions:[]}:{pieces:[],projections:{}},error:null};}
+        async rpc(name,args){
+          if(name==='advance_food_freezer_portion'){
+            window.__perfFixture.thawCalls.push(args);
+            if(window.__perfFixture.thawCalls.length===1)return {data:null,error:{message:'Fixture writes unavailable'}};
+            return {data:{...portion,status:'thawing',thaw_started_at:new Date().toISOString()},error:null};
+          }
+          return {data:name==='food_catalog_identity_snapshot_v1'?{identities:[],positions:[]}:{pieces:[],projections:{}},error:null};
+        }
       });
     });
     await page.addScriptTag({path:path.join(root,'food-v544.js')});
@@ -58,8 +72,15 @@ const sel='#modFoodV544';
     assert.ok(preview.filters.some(x=>x[1]==='user_id'&&x[2]==='fixture-owner'));
     await page.evaluate(()=>window.__perfFixture.release());
     await page.locator('[data-food-meal-toggle="m3"]').waitFor();
+    const todayMealMeta=await page.locator('[data-food-meal-toggle="m3"] em').innerText();
+    const linkedMealMeta=await page.locator('[data-food-meal-toggle="m5"] em').innerText();
+    assert.match(todayMealMeta,/1 große Portion · 1 kleinere Portion Meal Prep/);
+    assert.match(linkedMealMeta,/1 kleinere Portion/);
+    assert.doesNotMatch(todayMealMeta+' '+linkedMealMeta,/1[.,]33|0[.,]67/);
     await page.addScriptTag({path:path.join(root,'food-nutrition-v711.js')});
     await page.waitForFunction(()=>window.__modFoodNutritionV711?.getStatus?.()?.refreshedAt,null,{timeout:8000});
+    assert.match(await page.locator('[data-food-meal-toggle="m7"] em').innerText(),/1[.\s]?687 kcal/);
+    assert.match(await page.locator('[data-food-day-kcal]').innerText(),/1[.\s]?687 kcal/);
     const requestCount=await page.evaluate(()=>window.__perfFixture.events.length);
     const toggle=page.locator('[data-food-meal-toggle="m3"]');
     await toggle.focus();
@@ -93,7 +114,28 @@ const sel='#modFoodV544';
     // Longer than the nutrition observer's debounce so an accidental refetch is visible.
     await new Promise(resolve=>setTimeout(resolve,300));
     assert.equal(await page.evaluate(()=>window.__perfFixture.events.length),requestCount,'detail toggles do not reload backend data');
+    const thaw=page.locator('[data-food-thaw-start="i3"]');
+    const modal=page.locator('.food-modal-v544');
+    await thaw.waitFor();
+    await page.evaluate(()=>{window.__thawButton=document.querySelector('[data-food-thaw-start="i3"]');});
+    await thaw.click();
+    const confirm=page.getByRole('button',{name:/Auftauen dieser Portion starten/});
+    const rejected=page.waitForEvent('dialog').then(async alert=>{assert.equal(alert.message(),'Fixture writes unavailable');await alert.accept();});
+    await confirm.click();
+    await rejected;
+    await modal.locator('[data-food-modal-close]').click();
+    assert.equal(await thaw.isEnabled(),true,'closing a failed selection leaves the thermometer usable');
+    await thaw.click();
+    await confirm.click();
+    await page.waitForFunction(()=>window.__thawButton.getAttribute('aria-label')==='Auftauen läuft');
+    assert.equal(await thaw.isDisabled(),true);
+    assert.equal(await thaw.getAttribute('aria-pressed'),'true');
+    assert.deepEqual(await page.evaluate(()=>window.__perfFixture.thawCalls),[
+      {p_portion_id:'portion',p_action:'start_thaw'},{p_portion_id:'portion',p_action:'start_thaw'}]);
+    assert.equal(await page.evaluate(()=>window.__before.content===document.querySelector('.food-content-v544')&&window.__before.card===document.querySelector('[data-food-meal-card="m3"]')&&window.__thawButton===document.querySelector('[data-food-thaw-start="i3"]')),true);
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await page.evaluate(()=>window.__perfFixture.events.length),requestCount,'successful thaw does not reload backend data');
     assert.deepEqual(errors,[]);
-    console.log(`PASS ${browserName}: real Food entry, authenticated preview before History, no premature writes, stable card/focus, scroll and collapse.`);
+    console.log(`PASS ${browserName}: real Food entry, authenticated preview before History, no premature writes, stable card/focus, scroll, collapse and local thaw including error/retry.`);
   } finally {await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

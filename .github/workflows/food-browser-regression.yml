@@ -25,6 +25,8 @@ jobs:
         run: |
           npm init -y
           npm install --no-save playwright@1.48.2
+      - name: Verify the Food daily nutrition pipeline
+        run: node --test tests/food-kcal-visible-priority.test.cjs
       - name: Run all three browsers even if one fails
         env:
           HOME: /root
