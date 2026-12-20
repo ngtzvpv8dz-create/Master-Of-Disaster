@@ -56,6 +56,7 @@
   const expandedInventory=new Set();
   let unavailableInventoryOpen=false;
   let inventorySearch='';
+  let inventorySearchContext=null;
   let inventoryLocationTab='alle';
 
   function frostSvgMarkup(variant){
@@ -147,6 +148,13 @@
     return cutoff;
   };
   const planningHorizonIso=()=>monthlyPlanningCutoff(todayIso());
+  // Monthly menu visibility does not change purchase windows or stock demand.
+  const planCalendarEndIso=(baseIso=todayIso())=>{
+    const base=new Date(String(baseIso)+'T12:00:00Z');
+    if(Number.isNaN(base.getTime()))return planningHorizonIso();
+    return new Date(Date.UTC(base.getUTCFullYear(),base.getUTCMonth()+1,0,12)).toISOString().slice(0,10);
+  };
+  const foodMealReadHorizonIso=()=>[planningHorizonIso(),planCalendarEndIso()].sort().at(-1);
   const fmtDate=iso=>new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Berlin'}).format(new Date(iso+'T12:00:00'));
   const fmtDay=iso=>new Intl.DateTimeFormat('de-DE',{weekday:'long',day:'2-digit',month:'long',timeZone:'Europe/Berlin'}).format(new Date(iso+'T12:00:00'));
   const fmtPreparedAt=value=>{
@@ -862,7 +870,7 @@
     }
     if(showToday&&!sourceRequests.has('meals'))void loadTodayPreview(supabase,user.id,showToday).catch(()=>{});
     const queries={
-      meals:()=>safeQuery('Mahlzeiten',supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,note,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,prepared_at,inventory_booked_at,prepared_sources_snapshot,calories_kcal_per_serving_override,rating,rating_updated_at,rating_note,cooking_instructions_override,food_meal_ingredients(id,name,label,quantity,unit,quantity_confirmed,sort_order,inventory_id,thaw_started_at,allocation_override,eaten_only_extra,explicit_stock_selection)').lte('meal_date',planningHorizonIso()).order('meal_date').order('sort_order')),
+      meals:()=>safeQuery('Mahlzeiten',supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,note,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,prepared_at,inventory_booked_at,prepared_sources_snapshot,calories_kcal_per_serving_override,rating,rating_updated_at,rating_note,cooking_instructions_override,food_meal_ingredients(id,name,label,quantity,unit,quantity_confirmed,sort_order,inventory_id,thaw_started_at,allocation_override,eaten_only_extra,explicit_stock_selection)').lte('meal_date',foodMealReadHorizonIso()).order('meal_date').order('sort_order')),
       inventory:()=>safeQuery('Vorrat',supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_group_label,catalog_variant_label,quantity,unit,quantity_label,forecast_label,tone,note,sort_order,is_active,opened,use_priority,pending_weighing,shopping_excluded').order('sort_order')),
       aliases:()=>safeQuery('Vorratsaliase',supabase.from('food_inventory_aliases').select('id,inventory_id,alias').order('alias')),
       lots:()=>safeQuery('Bestandschargen',supabase.from('food_inventory_lots').select('id,inventory_id,product_id,best_before_date,unopened_packages,opened_packages,opened_remaining_quantity,opened_remaining_unit,package_quantity,package_unit,storage_location,purchased_on,package_label,note,batch_data,created_at,updated_at,best_before_label').order('created_at')),
@@ -2107,11 +2115,21 @@
         if(quantity<=0)continue;
         const missingQuantity=linkedParts.length
           ?Math.max(0,(Number(item.quantity)||0)-linkedTotal):quantity;
+        const candidateParts=new Map();
+        if(!linkedParts.length){
+          for(const part of frozen){
+            const lotId=String(part.lotId||'');
+            if(lotId&&Number(part.quantity)>0)candidateParts.set(lotId,(candidateParts.get(lotId)||0)+Number(part.quantity));
+          }
+        }
+        const candidateDetails=candidateParts.size>1&&Math.abs([...candidateParts.values()].reduce((sum,n)=>sum+n,0)-quantity)<.000001
+          ?'Aus dem TK-Vorrat: '+[...candidateParts.values()].map(q=>fmtQty(q,item.unit)).join(' + ')+' · noch nicht zugeordnet'
+          :null;
         const portionDetails=linkedParts.length
           ?linkedParts.map(p=>fmtQty(Number(p.quantity),item.unit)+' '+
              (p.status==='thawed'?'aufgetaut':p.status==='thawing'?'Auftauen läuft':'noch eingefroren')).join(' · ')
              +(missingQuantity>0.000001?' · '+fmtQty(missingQuantity,item.unit)+' noch nicht zugeordnet':'')
-          :null;
+          :candidateDetails;
         const planDifference=linkedParts.length&&linkedParts.every(p=>p.status!=='frozen')
           ?Math.max(0,(Number(item.quantity)||0)-linkedTotal):0;
         const first=linkedParts[0]||null;
@@ -2308,9 +2326,12 @@
   function todayThawUndoAction(task){
     if(task.thawedAt)return null;
     const action=todayThawActions.get(task.ingredientId);
-    if(action&&!action.portionId&&task.thawStartedAt===action.stamp)return action;
-    const matches=(state?.freezer||[]).filter(p=>
-      String(p.meal_ingredient_id)===task.ingredientId&&p.status==='thawing'&&p.thaw_started_at&&
+    const activeParts=(state?.freezer||[]).filter(p=>String(p.meal_ingredient_id)===task.ingredientId
+      &&['frozen','thawing','thawed'].includes(p.status));
+    // Legacy reminders only changed the planned ingredient timestamp, never a physical lot.
+    if(task.thawStartedAt&&!activeParts.length&&sourceIsReal('meals')&&sourceIsReal('freezer'))
+      return {portionId:null,stamp:task.thawStartedAt};
+    const matches=activeParts.filter(p=>p.status==='thawing'&&p.thaw_started_at&&
       (state?.lots||[]).some(l=>String(l.id)===String(p.frozen_lot_id)&&
         l.batch_data?.today_thaw_undo_v971&&l.storage_location==='Kühlschrank'));
     // Never choose between multiple eligible portions without explicit selection.
@@ -2659,7 +2680,7 @@
   }
 
   function planView(data){
-    const horizon=planningHorizonIso();
+    const horizon=planCalendarEndIso();
     const future=data.meals.filter(meal=>meal.meal_date>todayIso()&&meal.meal_date<=horizon).sort((a,b)=>(a.meal_date+a.sort_order).localeCompare(b.meal_date+b.sort_order));
     const groups=[];
     const byDate=new Map();
@@ -2781,14 +2802,26 @@
     return known?total:null;
   };
 
+  function stockLotDisplayIsFrozen(lot,product){
+    const location=String(lot?.storage_location||'').trim();
+    if(location)return frozenStorageLocation(location);
+    // Fallback just for a sealed retail package explicitly sold as deep-frozen.
+    // Never use the catalogue to override a recorded fridge or other location.
+    if(!(Number(lot?.unopened_packages)>0)||Number(lot?.opened_packages)>0||Number(lot?.opened_remaining_quantity)>0
+      ||lot?.batch_data?.thaw_started_at)return false;
+    return /^tiefkühl/i.test(String(product?.category||'').trim())||
+      /(?:^|[^\p{L}])(?:tk|tiefgekühlt)(?:$|[^\p{L}])/iu.test(String(product?.variant||''));
+  }
+
   function inventoryStorageSlices(item,data=state){
     const lots=(data?.lots||[]).filter(lot=>String(lot.inventory_id)===String(item.id));
     if(!lots.length)return [];
     const grouped=new Map();
+    const products=new Map((data?.products||[]).map(product=>[String(product.id),product]));
     for(const lot of lots){
       const quantity=lotQuantityForInventory(lot,item);
       if(quantity===null||quantity<=0)continue;
-      const frozen=frozenStorageLocation(lot.storage_location);
+      const frozen=stockLotDisplayIsFrozen(lot,products.get(String(lot.product_id)));
       const key=frozen?'frozen':'fresh';
       grouped.set(key,(grouped.get(key)||0)+quantity);
     }
@@ -2907,10 +2940,11 @@
       if(lot.best_before_label)meta.push('MHD '+lot.best_before_label);
       else if(lot.best_before_date)meta.push('MHD '+fmtDate(lot.best_before_date));
       if(lot.purchased_on)meta.push('Kauf '+fmtDate(String(lot.purchased_on).slice(0,10)));
-      if(lot.storage_location)meta.push(lot.storage_location);
+      const frozen=stockLotDisplayIsFrozen(lot,product);
+      if(lot.storage_location)meta.push(frozen?'Tiefkühler':lot.storage_location);
+      else if(frozen)meta.push('TK-Ware · Lagerort nicht erfasst');
       const openedOn=String(lot.batch_data?.opened_on||lot.batch_data?.opened_at||'').slice(0,10);
       if(opened>0)meta.push(openedOn?'Geöffnet '+fmtDate(openedOn):'⚠ Öffnungsdatum unbekannt');
-      const frozen=frozenStorageLocation(lot.storage_location);
       const edit='<button type="button" data-food-edit-lot="'+esc(lot.id)+'">Bearbeiten</button>';
       const setOpenedDate=opened>0?'<button type="button" data-food-opened-date-lot="'+esc(lot.id)+'">'+(openedOn?'Öffnungsdatum korrigieren':'Öffnungsdatum eintragen')+'</button>':'';
       const remove='<button type="button" data-food-discard-lot="'+esc(lot.id)+'">Entfernen</button>';
@@ -3704,10 +3738,11 @@
     invalidateLoad();await render();
   }
 
-  function inventoryView(data){
+  function createInventorySearchContext(data){
     const nextUses=inventoryNextUseDates(data);
     const collator=new Intl.Collator('de-DE',{sensitivity:'base',numeric:true});
     const productsByInventoryId=new Map();
+    const productById=new Map((data.products||[]).map(product=>[String(product.id),product]));
     for(const product of (data.products||[])){
       if(!product?.inventory_id)continue;
       const key=String(product.inventory_id);
@@ -3715,22 +3750,26 @@
       productsByInventoryId.get(key).push(product);
     }
 
-    const needle=String(inventorySearch||'').trim().toLocaleLowerCase('de-DE');
-    const matchesSearch=item=>{
-      if(!needle)return true;
+    const haystacks=new Map();
+    for(const item of (data.inventory||[])){
       const products=productsByInventoryId.get(String(item.id))||[];
       const haystack=[
         item.name,item.family_name,item.variant_label,
         item.catalog_family_name,item.catalog_group_label,item.catalog_variant_label,item.note,
         ...products.flatMap(product=>[product.brand,product.product_name,product.variant,product.category,product.barcode])
       ].filter(Boolean).join(' ').toLocaleLowerCase('de-DE');
-      return haystack.includes(needle);
-    };
+      haystacks.set(String(item.id),haystack);
+    }
+    return {data,nextUses,collator,productsByInventoryId,productById,haystacks};
+  }
 
+  function inventoryResults(context){
+    const {data,nextUses,collator,productsByInventoryId,productById,haystacks}=context;
+    const needle=String(inventorySearch||'').trim().toLocaleLowerCase('de-DE');
     const regular=(data.inventory||[]).filter(item=>{
       const name=String(item.name||'').trim().toLocaleLowerCase('de-DE');
       if(name==='knoblauchknollen'||name==='knoblauchzehen')return false;
-      return matchesSearch(item);
+      return !needle||(haystacks.get(String(item.id))||'').includes(needle);
     });
     const isActuallyEmpty=item=>{
       const quantity=num(item.quantity);
@@ -3742,7 +3781,7 @@
         const lots=(data.lots||[]).filter(lot=>String(lot.inventory_id)===String(item.id));
         if(!lots.length)return true; // legacy stock without lots stays visible
         const totalTracked=lots.reduce((sum,lot)=>sum+(freezerLotQuantity(lot)?.quantity||0),0);
-        const freshTracked=lots.filter(lot=>!frozenStorageLocation(lot.storage_location))
+        const freshTracked=lots.filter(lot=>!stockLotDisplayIsFrozen(lot,productById.get(String(lot.product_id))))
           .reduce((sum,lot)=>sum+(freezerLotQuantity(lot)?.quantity||0),0);
         return freshTracked>0||Number(item.quantity||0)-totalTracked>.001;
       })
@@ -3811,16 +3850,20 @@
     const unavailable=emptyCards.length
       ?'<details class="food-inventory-empty-group-v705" data-food-empty-group '+((needle||unavailableInventoryOpen)?'open':'')+'><summary><span><strong>Nicht vorrätig</strong><small>Aktuell 0 Bestand</small></span><b>'+emptyCards.length+'</b></summary><div class="food-inventory-empty-body-v705">'+familyLayout(emptyCards)+'</div></details>'
       :'';
-    const tools='<div class="food-inventory-tools-v697"><label><span>Vorrat durchsuchen</span><input type="search" data-food-inventory-search value="'+esc(inventorySearch)+'" placeholder="Familie, Variante, Marke, Produkt, Barcode …" autocomplete="off"></label><small>Sortierung: A–Z nach Familie, Gruppe und Variante</small></div>';
     const emptyCopy=needle?'Keine passenden Vorräte gefunden.':'Der Vorrat ist leer.';
-    const content=availableGroups+unavailable;
+    return availableGroups+unavailable||'<div class="food-inventory-grid-v544"><div class="food-empty-card-v544"><h4>'+esc(emptyCopy)+'</h4></div></div>';
+  }
+
+  function inventoryView(data){
+    const tools='<div class="food-inventory-tools-v697"><label><span>Vorrat durchsuchen</span><input type="search" data-food-inventory-search value="'+esc(inventorySearch)+'" placeholder="Familie, Variante, Marke, Produkt, Barcode …" autocomplete="off"></label><small>Sortierung: A–Z nach Familie, Gruppe und Variante</small></div>';
     const freezerModes=[['alle','Alle'],['frisch','Frisch'],['tk','❄️ TK'],['auftauen','Auftauen']];
     const filterBar='<nav class="food-freezer-tabs-v784" aria-label="Vorrat nach Lagerzustand">'
       +freezerModes.map(([id,label])=>'<button type="button" data-food-inventory-mode="'+id+'" aria-pressed="'+(inventoryLocationTab===id)+'" class="'+(inventoryLocationTab===id?'active':'')+'">'+esc(label)+'</button>').join('')
       +'</nav>';
     const special=inventoryLocationTab==='tk'||inventoryLocationTab==='auftauen';
+    inventorySearchContext=special?null:createInventorySearchContext(data);
     const contentBody=special?freezerBoardMarkup(data,inventoryLocationTab)
-      :tools+(content||'<div class="food-inventory-grid-v544"><div class="food-empty-card-v544"><h4>'+esc(emptyCopy)+'</h4></div></div>');
+      :tools+'<div data-food-inventory-results>'+inventoryResults(inventorySearchContext)+'</div>';
     const actions=special
       ?(inventoryLocationTab==='tk'
         ?'<button type="button" class="food-action-v544 compact" data-food-freezer-add>+ Einfrieren planen</button>'
@@ -6302,6 +6345,32 @@
     prepDoneSet=new Set(state.prepChecks.map(x=>String(x.ingredient_id)));
   }
 
+  function wireInventorySearch(root){
+    const input=root.querySelector('[data-food-inventory-search]');
+    const results=root.querySelector('[data-food-inventory-results]');
+    const context=inventorySearchContext;
+    if(!input||!results||!context)return;
+    let timer,composing=false,displayed=inventorySearch.trim().toLocaleLowerCase('de-DE');
+    const redraw=()=>{
+      if(composing||!input.isConnected||!results.isConnected||activeTab!=='inventory'||
+         !document.body.classList.contains(BODY_CLASS)||inventorySearchContext!==context)return;
+      const normalized=inventorySearch.trim().toLocaleLowerCase('de-DE');
+      if(normalized===displayed)return;
+      results.innerHTML=inventoryResults(context);
+      displayed=normalized;
+      decorateCards(results);
+      wire(results);
+    };
+    const schedule=()=>{
+      inventorySearch=String(input.value||'');
+      clearTimeout(timer);
+      timer=setTimeout(redraw,100);
+    };
+    input.addEventListener('compositionstart',()=>{composing=true;clearTimeout(timer);});
+    input.addEventListener('compositionend',()=>{composing=false;schedule();});
+    input.addEventListener('input',event=>{if(!composing&&!event.isComposing)schedule();});
+  }
+
   function wire(root){
     root.querySelectorAll('[data-food-inventory-mode]').forEach(button=>button.addEventListener('click',()=>{
       inventoryLocationTab=String(button.dataset.foodInventoryMode||'alle');
@@ -6351,16 +6420,7 @@
         invalidateLoad();await render();
       }catch(error){alert(error?.message||'Der Meal-Prep-TK-Status konnte nicht gespeichert werden.');button.disabled=false;}
     }));
-    root.querySelector('[data-food-inventory-search]')?.addEventListener('input',event=>{
-      inventorySearch=String(event.currentTarget.value||'');
-      renderState();
-      const next=ensureRoot()?.querySelector('[data-food-inventory-search]');
-      if(next){
-        next.focus();
-        const end=String(next.value||'').length;
-        try{next.setSelectionRange(end,end);}catch(_){}
-      }
-    });
+    wireInventorySearch(root);
     root.querySelector('[data-food-empty-group]')?.addEventListener('toggle',event=>{
       if(String(inventorySearch||'').trim())return;
       unavailableInventoryOpen=event.currentTarget.open;

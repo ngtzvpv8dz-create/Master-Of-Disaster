@@ -30,8 +30,21 @@ test('next shopping cutoff itself shows following cycle, never an empty plan', (
   assert.equal(monthlyPlanningCutoff('2026-11-24'), '2026-11-25');
 });
 
-test('client date fetch, upcoming Plan and food priority use same horizon', () => {
-  assert.match(code, /\.lte\('meal_date',planningHorizonIso\(\)\)/);
+test('December menu reaches Silvester without changing the existing shopping window', () => {
+  const pure=code.slice(start,code.indexOf('  const fmtDate=',end));
+  const helpers=(iso)=>new Function('todayIso','plusDays',pure+';return {planningHorizonIso,planCalendarEndIso,foodMealReadHorizonIso};')(()=>iso,()=>{throw Error('invalid date');});
+  const december=helpers('2026-12-20');
+  assert.equal(december.planningHorizonIso(),'2026-12-23');
+  assert.equal(december.planCalendarEndIso(),'2026-12-31');
+  assert.equal(december.foodMealReadHorizonIso(),'2026-12-31');
+  const monthEnd=helpers('2026-12-24');
+  assert.equal(monthEnd.planCalendarEndIso(),'2026-12-31');
+  assert.equal(monthEnd.foodMealReadHorizonIso(),'2027-01-23');
+  assert.equal(helpers('2028-02-13').planCalendarEndIso(),'2028-02-29');
+});
+test('client reads the calendar plans, but the shopping filter keeps its own cutoff', () => {
+  assert.match(code, /\.lte\('meal_date',foodMealReadHorizonIso\(\)\)/);
+  assert.match(code, /meal\.meal_date<=planningHorizonIso\(\)/);
   assert.match(code, /meal\.meal_date<=horizon/);
   assert.match(code, /<h3>Geplant bis '\+esc\(fmtDate\(horizon\)\)/);
 });
