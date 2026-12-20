@@ -1,0 +1,99 @@
+'use strict';
+// Executable against the Food module with synthetic in-browser data only.
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const browsers=require('playwright');
+const browserName=process.argv[2]||'chromium';
+const bin=process.env.FOOD_BROWSER_EXECUTABLE;
+const root=path.join(__dirname,'..');
+const sel='#modFoodV544';
+
+(async()=>{
+  const browser=await browsers[browserName].launch({headless:true,...(bin?{executablePath:bin}:{})});
+  try {
+    const ctx=await browser.newContext({viewport:{width:390,height:490},timezoneId:'Europe/Berlin',serviceWorkers:'block'});
+    await ctx.route('**/*',route=>route.abort());
+    const page=await ctx.newPage();
+    const errors=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.setContent('<!doctype html><html lang="de"><body><main class="app"><button data-mod-hub-open="food">Food öffnen</button></main></body></html>');
+    await page.addStyleTag({path:path.join(root,'food-v544.css')});
+    await page.evaluate(()=>{
+      const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin'}).format(new Date());
+      const next=new Date(Date.now()+86400000).toISOString().slice(0,10);
+      const own='fixture-owner';
+      const meal=(n,extra={})=>({id:'m'+n,user_id:own,meal_date:today,meal_type:['breakfast','snack','lunch','dinner'][n%4],title:'Fixture meal '+n,status:'planned',prepared_servings:1,sort_order:n,food_meal_ingredients:[{id:'i'+n,name:'Kartoffeln',quantity:100,unit:'g',sort_order:1}],...extra});
+      const meals=[...Array.from({length:7},(_,i)=>meal(i+1)),meal(9,{meal_date:next}),meal(10,{user_id:'other-user'})];
+      meals[3].recipe_id='fixture-recipe';
+      meals[4].source_meal_id='m3';
+      const recipe={id:'fixture-recipe',title:'Fixture recipe',meal_type:'dinner',instructions:'Kartoffeln kochen.',active:true,servings:1,food_recipe_ingredients:[]};
+      const events=[];
+      let release;
+      const blocked=new Promise(done=>{release=done;});
+      window.__perfFixture={events,release};
+      window.getSupabaseClient=()=>({
+        auth:{getSession:async()=>({data:{session:{user:{id:own}}},error:null})},
+        from(table){
+          const filters=[];
+          const read=async()=>{
+            events.push({table,filters:[...filters]});
+            if(table==='food_extra_consumptions')await blocked;
+            const rows=table==='food_meals'?meals.filter(x=>x.user_id===own):table==='food_recipes'?[recipe]:[];
+            return {data:rows.filter(row=>filters.every(([op,k,v])=>op==='eq'?row[k]===v:op==='lte'?row[k]<=v:true)),error:null};
+          };
+          const query={select(){return query;},eq(k,v){filters.push(['eq',k,v]);return query;},order(){return query;},limit(){return query;},gte(){return query;},gt(){return query;},lt(){return query;},lte(k,v){filters.push(['lte',k,v]);return query;},neq(){return query;},in(){return query;},is(){return query;},range(){return read();},then(resolve,reject){return read().then(resolve,reject);}};
+          return query;
+        },
+        async rpc(name){return {data:name==='food_catalog_identity_snapshot_v1'?{identities:[],positions:[]}:{pieces:[],projections:{}},error:null};}
+      });
+    });
+    await page.addScriptTag({path:path.join(root,'food-v544.js')});
+    await page.getByRole('button',{name:'Food öffnen'}).click();
+    await page.getByRole('heading',{name:'Fixture meal 1',exact:true}).waitFor({timeout:3500});
+    const provisional=await page.locator(sel).innerText();
+    assert.match(provisional,/Details und Vorrat werden noch geladen/);
+    assert.doesNotMatch(provisional,/Fixture meal (9|10)\b/);
+    assert.equal(await page.locator('[data-food-meal-toggle],[data-food-complete],[data-food-skip]').count(),0,'no updating on partial data');
+    const preview=await page.evaluate(()=>window.__perfFixture.events.find(e=>e.table==='food_meals'&&e.filters.some(x=>x[1]==='meal_date'&&x[0]==='eq')));
+    assert.ok(preview.filters.some(x=>x[1]==='user_id'&&x[2]==='fixture-owner'));
+    await page.evaluate(()=>window.__perfFixture.release());
+    await page.locator('[data-food-meal-toggle="m3"]').waitFor();
+    await page.addScriptTag({path:path.join(root,'food-nutrition-v711.js')});
+    await page.waitForFunction(()=>window.__modFoodNutritionV711?.getStatus?.()?.refreshedAt,null,{timeout:8000});
+    const requestCount=await page.evaluate(()=>window.__perfFixture.events.length);
+    const toggle=page.locator('[data-food-meal-toggle="m3"]');
+    await toggle.focus();
+    await page.evaluate(()=>{
+      const root=document.querySelector('#modFoodV544');
+      const card=root.querySelector('[data-food-meal-card="m3"]');
+      window.__before={content:root.querySelector('.food-content-v544'),card,peer:root.querySelector('[data-food-meal-card="m4"]'),focus:document.activeElement};
+    });
+    await toggle.press('Enter');
+    await page.locator('[data-food-ingredient-id="i3"]').waitFor({state:'visible'});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    assert.equal(await page.locator('[data-food-meal-card="m3"] [data-food-edit-free-meal]').count(),1);
+    const identity=await page.evaluate(()=>{
+      const b=window.__before,root=document.querySelector('#modFoodV544');
+      return [b.content===root.querySelector('.food-content-v544'),b.card===root.querySelector('[data-food-meal-card="m3"]'),b.peer===root.querySelector('[data-food-meal-card="m4"]'),b.focus===document.activeElement];
+    });
+    assert.deepEqual(identity,[true,true,true,true],'same DOM and focus while expanding');
+    await page.locator('[data-food-meal-toggle="m7"]').scrollIntoViewIfNeeded();
+    assert.equal(await page.locator('[data-food-meal-toggle="m7"]').isVisible(),true);
+    await toggle.focus();
+    await toggle.press('Enter');
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    assert.equal(await page.locator('[data-food-ingredient-id="i3"]').count(),0);
+    for (const id of ['m4','m5']) {
+      const card=page.locator(`[data-food-meal-card="${id}"]`);
+      await card.locator('[data-food-meal-toggle]').press('Enter');
+      await card.locator('[data-food-meal-details-slot] > *').first().waitFor({state:'visible'});
+      await card.locator('[data-food-meal-toggle]').press('Enter');
+      assert.equal(await card.locator('[data-food-meal-details-slot] > *').count(),0);
+    }
+    // Longer than the nutrition observer's debounce so an accidental refetch is visible.
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await page.evaluate(()=>window.__perfFixture.events.length),requestCount,'detail toggles do not reload backend data');
+    assert.deepEqual(errors,[]);
+    console.log(`PASS ${browserName}: real Food entry, authenticated preview before History, no premature writes, stable card/focus, scroll and collapse.`);
+  } finally {await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

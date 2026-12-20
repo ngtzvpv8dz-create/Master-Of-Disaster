@@ -10,7 +10,7 @@ function section(start,end){
   assert.ok(a>=0&&b>a);
   return source.slice(a,b);
 }
-const loader=vm.runInNewContext(section('  async function loadIngredientIdentities(','  async function remoteData()')+'\nloadIngredientIdentities');
+const loader=vm.runInNewContext(section('  async function loadIngredientIdentities(','  async function loadTodayPreview(')+'\nloadIngredientIdentities');
 const limits=vm.runInNewContext(section('  const REQUEST_TIMEOUT_MS=','  const SOURCE_KEYS=')+'\n({request:REQUEST_TIMEOUT_MS,long:LONG_REQUEST_TIMEOUT_MS,session:SESSION_TIMEOUT_MS,outer:FOOD_LOAD_TIMEOUT_MS})');
 test('FOOD loads every catalog row in a single authenticated snapshot without REST page truncation',async()=>{
   const identities=Array.from({length:297},(_,i)=>({source_name:'name'+i}));
@@ -31,6 +31,6 @@ test('outer render timeout cannot preempt a valid slow source or its session',as
   const render=section('  async function render(){','  function setSurface(');
   let deadline=0,painted=false,failed=false;
   const context={FOOD_LOAD_TIMEOUT_MS:limits.outer,withTimeout:async(p,label,ms)=>{deadline=ms;return p;},load:async()=>({meals:[]}),ensureRoot:()=>({}),shell:()=>'<div/>',paint:()=>{painted=true;return true;},renderFailure:()=>{failed=true;}};
-  const run=vm.runInNewContext('let renderSerial=0,state=null;\n'+render+'\nrender',context);
+  const run=vm.runInNewContext('let renderSerial=0,state=null,activeTab="today";\n'+render+'\nrender',context);
   assert.equal(await run(),true);assert.equal(deadline,limits.outer);assert.ok(painted);assert.equal(failed,false);
 });
