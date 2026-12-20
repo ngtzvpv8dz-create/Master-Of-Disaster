@@ -30,7 +30,7 @@ test('outer render timeout cannot preempt a valid slow source or its session',as
   assert.ok(limits.outer>limits.session+limits.long);
   const render=section('  async function render(){','  function setSurface(');
   let deadline=0,painted=false,failed=false;
-  const context={FOOD_LOAD_TIMEOUT_MS:limits.outer,withTimeout:async(p,label,ms)=>{deadline=ms;return p;},load:async()=>({meals:[]}),ensureRoot:()=>({}),shell:()=>'<div/>',paint:()=>{painted=true;return true;},renderFailure:()=>{failed=true;}};
+  const context={tabProgress:new Map(),loadEpoch:0,FOOD_TAB_SOURCES:{today:[]},sourceState:{},wireTabs:()=>{},syncProgress:()=>{},FOOD_LOAD_TIMEOUT_MS:limits.outer,withTimeout:async(p,label,ms)=>{deadline=ms;return p;},load:async()=>({meals:[]}),ensureRoot:()=>({}),shell:()=>'<div/>',paint:()=>{painted=true;return true;},renderFailure:()=>{failed=true;}};
   const run=vm.runInNewContext('let renderSerial=0,state=null,activeTab="today";\n'+render+'\nrender',context);
   assert.equal(await run(),true);assert.equal(deadline,limits.outer);assert.ok(painted);assert.equal(failed,false);
 });

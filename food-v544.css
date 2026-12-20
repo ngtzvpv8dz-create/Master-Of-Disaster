@@ -3032,3 +3032,14 @@ html body.mod-food-v544 .food-modal-card-v544 button[type=submit]{font-size:17px
 .food-prep-ahead-v918 li strong{font-size:11px;color:#34553c}
 .food-prep-ahead-v918 li span{font-size:11px;color:#4c6750}
 .food-prep-ahead-v918 li small{font-size:9px;color:#6c8172}
+
+/* V971: small per-tab progress, always within the button. */
+#modFoodV544 .food-hero-v544{gap:12px;padding:10px 14px;margin-bottom:8px;align-items:center;border-radius:20px}
+#modFoodV544 .food-hero-v544 h2{margin:4px 0 0;font-size:clamp(24px,6.6vw,34px)}
+#modFoodV544 .food-date-v544{height:45px;flex-basis:46px;border-radius:12px}
+#modFoodV544 .food-date-v544 strong{font-size:20px}
+#modFoodV544 .food-date-v544 span{font-size:9px}
+#modFoodV544 .food-nav-v544{grid-template-columns:repeat(5,minmax(0,1fr));margin-bottom:14px}
+#modFoodV544 .food-nav-v544 button{display:grid;justify-items:center;gap:3px;padding:8px 1px;font-size:11px;line-height:1.15}
+.food-tab-progress-v971{min-height:12px;font-size:10px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.food-tab-progress-v971 i{display:inline-block;width:4px;height:4px;border-radius:50%;background:currentColor;margin:0 4px 2px 0}

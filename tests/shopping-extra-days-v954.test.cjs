@@ -7,7 +7,7 @@ const document = {addEventListener(){},querySelectorAll(){return []},readyState:
 const ctx=vm.createContext({window,document,Date:FakeDate,Intl,console,structuredClone});
 for(const f of ['food-stock-resolver-v746.js','food-freshness-v913.js']) vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
 const food=fs.readFileSync('food-v544.js','utf8');
-vm.runInContext(food.slice(0,food.indexOf('  const observer=new MutationObserver(patchHub);'))+'window.test={regularShoppingDate,deriveShopping,setData(d){state=d;sourceState.meals="cloud";loadPromise=Promise.resolve(d)},getShoppingSnapshot};})();',ctx);
+vm.runInContext(food.slice(0,food.indexOf('  const observer=new MutationObserver(patchHub);'))+'window.test={regularShoppingDate,deriveShopping,setData(d){state=d;sourceState.meals="cloud";load=async()=>d},getShoppingSnapshot};})();',ctx);
 const extra=[{shopping_date:'2026-12-03',first_meal:'dinner'}];
 const date=window.test.regularShoppingDate;
 for(const [d,m,x] of [['2026-12-02','dinner','2026-12-02'],['2026-12-03','breakfast','2026-12-02'],['2026-12-03','lunch','2026-12-02'],['2026-12-03','snack','2026-12-02'],['2026-12-03','dinner','2026-12-03'],['2026-12-04','breakfast','2026-12-03'],['2026-12-05','breakfast','2026-12-03'],['2026-12-05','lunch','2026-12-05'],['2026-12-09','snack','2026-12-05']])assert.equal(date(d,m,extra),x);

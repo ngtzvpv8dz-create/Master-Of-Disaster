@@ -44,11 +44,11 @@ const sel='#modFoodV544';
           const filters=[];
           const read=async()=>{
             events.push({table,filters:[...filters]});
-            if(table==='food_extra_consumptions')await blocked;
+            if(table==='food_inventory_overview'||table==='food_extra_consumptions')await blocked;
             const rows=table==='food_meals'?meals.filter(x=>x.user_id===own):table==='food_recipes'?[recipe]:table==='food_inventory_overview'?[stock]:table==='food_inventory_lots'?[lot]:table==='food_freezer_portions'?[portion]:[];
             return {data:rows.filter(row=>filters.every(([op,k,v])=>op==='eq'?row[k]===v:op==='lte'?row[k]<=v:true)),error:null};
           };
-          const query={select(){return query;},eq(k,v){filters.push(['eq',k,v]);return query;},order(){return query;},limit(){return query;},gte(){return query;},gt(){return query;},lt(){return query;},lte(k,v){filters.push(['lte',k,v]);return query;},neq(){return query;},in(){return query;},is(){return query;},range(){return read();},then(resolve,reject){return read().then(resolve,reject);}};
+          const query={select(){return query;},eq(k,v){filters.push(['eq',k,v]);return query;},order(){return query;},limit(){return query;},gte(){return query;},gt(){return query;},lt(k,v){filters.push(['lt',k,v]);return query;},lte(k,v){filters.push(['lte',k,v]);return query;},neq(){return query;},in(){return query;},is(){return query;},range(){return read();},then(resolve,reject){return read().then(resolve,reject);}};
           return query;
         },
         async rpc(name,args){
@@ -135,6 +135,17 @@ const sel='#modFoodV544';
     assert.equal(await page.evaluate(()=>window.__before.content===document.querySelector('.food-content-v544')&&window.__before.card===document.querySelector('[data-food-meal-card="m3"]')&&window.__thawButton===document.querySelector('[data-food-thaw-start="i3"]')),true);
     await new Promise(resolve=>setTimeout(resolve,300));
     assert.equal(await page.evaluate(()=>window.__perfFixture.events.length),requestCount,'successful thaw does not reload backend data');
+    assert.equal(await page.locator('[data-food-tab-progress="today"]').innerText(),'100 %');
+    assert.equal(await page.locator('[data-food-tab-progress="history"]').innerText(),'0 %');
+    assert.equal(await page.evaluate(()=>window.__perfFixture.events.some(row=>row.table==='food_extra_consumptions'&&row.filters.some(f=>f[0]==='lt'))),false);
+    await page.locator('[data-food-tab="history"]').click();
+    await page.getByRole('heading',{name:'Vergangene Tage'}).waitFor();
+    assert.equal(await page.locator('[data-food-tab-progress="history"]').innerText(),'100 %');
+    assert.equal(await page.locator('[data-food-tab-progress="today"]').innerText(),'100 %');
+    assert.equal(await page.evaluate(()=>window.__perfFixture.events.filter(row=>row.table==='food_extra_consumptions'&&row.filters.some(f=>f[0]==='lt')).length),1);
+    await page.locator('[data-food-tab="today"]').click();
+    await page.getByRole('heading',{name:'Dein Tagesplan'}).waitFor();
+    assert.equal(await page.evaluate(()=>window.__perfFixture.events.filter(row=>row.table==='food_extra_consumptions'&&row.filters.some(f=>f[0]==='lt')).length),1);
     assert.deepEqual(errors,[]);
     console.log(`PASS ${browserName}: real Food entry, authenticated preview before History, no premature writes, stable card/focus, scroll, collapse and local thaw including error/retry.`);
   } finally {await browser.close();}
