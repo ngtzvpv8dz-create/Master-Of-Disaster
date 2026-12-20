@@ -857,6 +857,7 @@
       sourceRequests=new Map();
       sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
       sourceOwner=user.id;
+      document.getElementById?.(ROOT_ID)?.dispatchEvent(new CustomEvent('mod-food-nutrition-invalidate-v973',{bubbles:true}));
       for(const loadedTab of tabProgress.keys())if(loadedTab!==tab)tabProgress.delete(loadedTab);
     }
     if(showToday&&!sourceRequests.has('meals'))void loadTodayPreview(supabase,user.id,showToday).catch(()=>{});
@@ -911,13 +912,15 @@
 
   function invalidateLoad(){
     loadEpoch++;
+    for(const entry of tabProgress.values())entry.cancelNutrition?.();
     sourceRequests=new Map();
     tabProgress=new Map();
+    document.getElementById?.(ROOT_ID)?.dispatchEvent(new CustomEvent('mod-food-nutrition-invalidate-v973',{bubbles:true}));
   }
 
   function progressMarkup(tab){
     const value=tabProgress.get(tab);
-    const pct=value?.ready?100:Math.min(99,Math.floor(100*(value?.loaded.size||0)/FOOD_TAB_SOURCES[tab].length));
+    const pct=value?.ready?100:Math.min(99,(value?.phase||0)+Math.floor(86*(value?.loaded.size||0)/FOOD_TAB_SOURCES[tab].length));
     return '<small class="food-tab-progress-v971" data-food-tab-progress="'+tab+'"'+(value?.pending?' data-loading':'')+
       ' aria-label="'+pct+' Prozent'+(value?.pending?', lädt':value?.ready?', geladen':value?.error?', nicht vollständig geladen':', nicht geladen')+'">'+
       (value?.pending?'<i aria-hidden="true"></i>':'')+pct+' %</small>';
@@ -932,6 +935,30 @@
         render();
         root.querySelector('[data-food-tab="'+tab+'"]')?.focus({preventScroll:true});
       };
+    });
+  }
+
+  const FOOD_NUTRITION_TABS=new Set(['today','plan','history','recipes']);
+  const foodNextPaint=()=>new Promise(resolve=>{
+    if(!document.hidden&&typeof requestAnimationFrame==='function')requestAnimationFrame(()=>requestAnimationFrame(resolve));
+    else setTimeout(resolve,0);
+  });
+
+  function waitForFoodNutrition(root,serial,progress){
+    if(!window.__modFoodNutritionV711)return Promise.resolve(true);
+    return new Promise(resolve=>{
+      const finish=ok=>{
+        clearTimeout(timer);
+        root.removeEventListener('mod-food-nutrition-ready-v973',ready);
+        delete progress.cancelNutrition;
+        resolve(ok);
+      };
+      const ready=event=>{
+        if(String(event.detail?.serial)===String(serial))finish(event.detail.ok===true);
+      };
+      const timer=setTimeout(()=>finish(false),FOOD_LOAD_TIMEOUT_MS);
+      progress.cancelNutrition=()=>finish(false);
+      root.addEventListener('mod-food-nutrition-ready-v973',ready);
     });
   }
 
@@ -2226,15 +2253,16 @@
     const rows=tasks.map(task=>{
       const thawed=Boolean(task.thawedAt);
       const thawing=Boolean(task.thawStartedAt||task.thawingConfirmed);
+      const action=thawed?'none':todayThawUndoAction(task)?'undo':thawing?'none':'start';
+      const title=action==='undo'?'Auftauen rückgängig machen':action==='start'?'Auftauen starten':thawed?'Aufgetaut':'Auftauen läuft';
       return '<div class="food-thaw-entry-v739 '+(thawed?'is-thawing-v739':thawing?'is-thawing-v739':'is-frozen-v739')+'">'
         +'<div class="food-thaw-copy-v739"><b>'+esc(timing(task))+'</b><span>'+esc(fmtQty(task.quantity,task.unit)+' '+task.ingredient+' · für '+targetLabel(task)+' „'+task.targetTitle+'“')+'</span>'
         +(task.portionDetails?'<small>'+esc(task.portionDetails)+'</small>':'')
         +(task.linkedQuantity>0&&task.missingQuantity>0.000001
             ?'<button type="button" class="food-thaw-more-piece-v836" data-food-freezer-plan-hint="'+esc(task.ingredientId)+'">+ Weiteres Teilstück auswählen ('+esc(fmtQty(task.missingQuantity,task.unit))+')</button>'
             :'')
-        +(todayThawUndoAction(task)?'<button type="button" class="food-thaw-more-piece-v836" data-food-thaw-undo="'+esc(task.ingredientId)+'">Auftauen rückgängig</button>':'')
         +'</div>'
-        +'<button type="button" class="food-thaw-thermometer-button-v740 '+(thawing?'is-active-v740':'')+'" data-food-thaw-start="'+esc(task.ingredientId)+'" aria-pressed="'+thawing+'" aria-label="'+(thawed?'Aufgetaut':thawing?'Auftauen läuft':'Auftauen starten')+'" title="'+(thawed?'Aufgetaut':thawing?'Auftauen läuft':'Auftauen starten')+'" '+(thawing||thawed?'disabled':'')+'>'
+        +'<button type="button" class="food-thaw-thermometer-button-v740 '+(thawing?'is-active-v740':'')+'" data-food-thaw-start="'+esc(task.ingredientId)+'" data-food-thaw-action="'+action+'" aria-label="Auftauen" aria-pressed="'+thawing+'" title="'+title+'" '+(action==='none'?'disabled':'')+'>'
           +'<span class="food-thaw-thermometer-v740" aria-hidden="true"><i></i></span>'
         +'</button>'
         +'</div>';
@@ -2272,7 +2300,7 @@
     if(copy&&nextCopy){wire(nextCopy);copy.replaceWith(nextCopy);}
     row.className=nextRow.className;
     button.className=next.className;
-    for(const attr of ['aria-pressed','aria-label','title'])button.setAttribute(attr,next.getAttribute(attr));
+    for(const attr of ['aria-pressed','aria-label','title','data-food-thaw-action'])button.setAttribute(attr,next.getAttribute(attr));
     button.disabled=next.disabled;
   }
 
@@ -2634,7 +2662,12 @@
     const horizon=planningHorizonIso();
     const future=data.meals.filter(meal=>meal.meal_date>todayIso()&&meal.meal_date<=horizon).sort((a,b)=>(a.meal_date+a.sort_order).localeCompare(b.meal_date+b.sort_order));
     const groups=[];
-    future.forEach(meal=>{let group=groups.find(item=>item.date===meal.meal_date);if(!group){group={date:meal.meal_date,meals:[]};groups.push(group);}group.meals.push(meal);});
+    const byDate=new Map();
+    future.forEach(meal=>{
+      let group=byDate.get(meal.meal_date);
+      if(!group){group={date:meal.meal_date,meals:[]};byDate.set(meal.meal_date,group);groups.push(group);}
+      group.meals.push(meal);
+    });
     const priority=data.inventory.filter(item=>item.is_active!==false&&item.use_priority==='tomorrow');
     const assignedLeftoverIds=new Set((data.meals||[]).filter(meal=>meal.meal_date>=todayIso()&&meal.leftover_id).map(meal=>String(meal.leftover_id)));
     const leftovers=(data.leftovers||[]).filter(item=>Number(item.available_servings)>0&&!assignedLeftoverIds.has(String(item.id)));
@@ -2656,7 +2689,7 @@
       freshnessMarkup+prepAheadAlertMarkup()+
       '<div class="food-priority-strip-v544"><strong>Als Nächstes im Blick</strong><span>'+esc(priority.map(item=>item.name).join(' · ')||'Noch keine Prioritäten')+'</span></div>'+
       leftoverBlock+
-      (groups.length?'<div class="food-plan-days-v685">'+groups.map(group=>'<details class="food-day-group-v544 food-plan-day-v685" data-food-plan-day="'+esc(group.date)+'" '+(expandedPlanDays.has(group.date)?'open':'')+'><summary class="food-day-label-v544"><span class="food-plan-day-title-v685"><strong>'+esc(fmtDay(group.date))+'</strong><em>'+esc(fmtDate(group.date))+'</em><span class="food-plan-day-summary-v778" data-food-day-summary-plan>Kalorien &amp; Protein werden berechnet …</span></span><b class="food-plan-day-count-v685">'+esc(group.meals.length)+'</b></summary><div class="food-plan-day-body-v685"><div class="food-meal-list-v544">'+group.meals.map(mealCard).join('')+'</div></div></details>').join('')+'</div>':'<div class="food-empty-card-v544"><h4>Noch kein weiterer Tag geplant.</h4><p>Wähle bei einem Rezept „Einplanen“, dann landet es hier – mit dem Vorrat abgeglichen.</p><button type="button" class="food-action-v544" data-food-jump="recipes">Rezept einplanen</button></div>');
+      (groups.length?'<div class="food-plan-days-v685">'+groups.map(group=>'<details class="food-day-group-v544 food-plan-day-v685" data-food-plan-day="'+esc(group.date)+'" '+(expandedPlanDays.has(group.date)?'open':'')+'><summary class="food-day-label-v544"><span class="food-plan-day-title-v685"><strong>'+esc(fmtDay(group.date))+'</strong><em>'+esc(fmtDate(group.date))+'</em><span class="food-plan-day-summary-v778" data-food-day-summary-plan>Kalorien &amp; Protein werden berechnet …</span></span><b class="food-plan-day-count-v685">'+esc(group.meals.length)+'</b></summary><div class="food-plan-day-body-v685">'+dayBody(group,expandedPlanDays.has(group.date),false)+'</div></details>').join('')+'</div>':'<div class="food-empty-card-v544"><h4>Noch kein weiterer Tag geplant.</h4><p>Wähle bei einem Rezept „Einplanen“, dann landet es hier – mit dem Vorrat abgeglichen.</p><button type="button" class="food-action-v544" data-food-jump="recipes">Rezept einplanen</button></div>');
   }
 
   function extraHistoryCard(extra){
@@ -2695,12 +2728,27 @@
               '<span class="food-history-day-count-v887">'+group.meals.length+' Mahlzeiten · '+group.extras.length+' Extras</span></span>'+
               '<b class="food-day-toggle-indicator-v887" aria-hidden="true"></b>'+
             '</summary>'+
-            '<div class="food-plan-day-body-v685"><div class="food-meal-list-v544">'+
-              group.meals.map(meal=>mealCard(meal,true)).join('')+
-              group.extras.map(extraHistoryCard).join('')+
-            '</div></div></details>'
+            '<div class="food-plan-day-body-v685">'+dayBody(group,expandedHistoryDays.has(group.date),true)+'</div></details>'
          ).join('')+'</div>'
         :'<div class="food-empty-card-v544"><h4>Noch keine vergangenen Mahlzeiten oder Extras.</h4><p>Bestätigter Zusatzverzehr erscheint hier auch ohne Mahlzeitenzuordnung.</p></div>');
+  }
+
+  function dayBody(group,expanded,inHistory){
+    return '<div class="food-meal-list-v544" data-food-day-items'+(expanded?' data-mounted="true"':'')+'>'+
+      (expanded?group.meals.map(meal=>mealCard(meal,inHistory)).join('')+(group.extras||[]).map(extraHistoryCard).join(''):'')+'</div>';
+  }
+
+  function mountDayItems(day,date,inHistory){
+    const target=day.querySelector('[data-food-day-items]');
+    if(!target||target.dataset.mounted||!state)return;
+    const meals=(state.meals||[]).filter(meal=>meal.meal_date===date)
+      .sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0));
+    const extras=inHistory?(state.extras||[]).filter(extra=>extra.consumption_date===date):[];
+    target.innerHTML=meals.map(meal=>mealCard(meal,inHistory)).join('')+extras.map(extraHistoryCard).join('');
+    target.dataset.mounted='true';
+    decorateCards(target);
+    wire(target);
+    day.dispatchEvent(new CustomEvent('mod-food-nutrition-local-mount-v973',{bubbles:true,detail:{date,inHistory}}));
   }
 
   function inventoryNoteHtml(note){
@@ -6326,12 +6374,12 @@
     root.querySelectorAll('[data-food-plan-day]').forEach(day=>day.addEventListener('toggle',()=>{
       const date=String(day.dataset.foodPlanDay||'');
       if(!date)return;
-      if(day.open)expandedPlanDays.add(date);else expandedPlanDays.delete(date);
+      if(day.open){expandedPlanDays.add(date);mountDayItems(day,date,false);}else expandedPlanDays.delete(date);
     }));
     root.querySelectorAll('[data-food-history-day]').forEach(day=>day.addEventListener('toggle',()=>{
       const date=String(day.dataset.foodHistoryDay||'');
       if(!date)return;
-      if(day.open)expandedHistoryDays.add(date);else expandedHistoryDays.delete(date);
+      if(day.open){expandedHistoryDays.add(date);mountDayItems(day,date,true);}else expandedHistoryDays.delete(date);
     }));
     root.querySelectorAll('[data-food-weigh]').forEach(button=>button.addEventListener('click',()=>weighPendingModal(button.dataset.foodWeigh)));
     root.querySelectorAll('[data-food-creatine-confirm]').forEach(button=>button.addEventListener('click',async event=>{
@@ -6430,26 +6478,20 @@
       button.disabled=true;
       try{await skipMeal(id);}catch(error){alert(error?.message||'Ausfall konnte nicht gespeichert werden.');button.disabled=false;}
     }));
-    root.querySelectorAll('[data-food-thaw-undo]').forEach(button=>button.addEventListener('click',async event=>{
-      event.stopPropagation();
-      const id=String(button.dataset.foodThawUndo);
-      const task=plannedThawTasks().find(item=>item.dueDate===todayIso()&&item.ingredientId===id);
-      const action=task&&todayThawUndoAction(task);
-      if(!action||!confirm('Auftauen nur rückgängig machen, wenn die Portion tatsächlich noch eingefroren ist. Fortfahren?'))return;
-      button.disabled=true;
-      try{
-        await changeTodayThaw(id,action.portionId,action.stamp);
-        [...(ensureRoot()?.querySelectorAll('[data-food-thaw-start]')||[])].find(item=>item.dataset.foodThawStart===id)?.focus({preventScroll:true});
-      }catch(error){alert(error?.message||'Auftauen konnte nicht rückgängig gemacht werden.');}
-      finally{if(button.isConnected)button.disabled=false;}
-    }));
     root.querySelectorAll('[data-food-thaw-start]').forEach(button=>button.addEventListener('click',async event=>{
       event.stopPropagation();
-      if(button.getAttribute('aria-pressed')==='true')return;
-      button.disabled=true;
-      try{await startThawing(button.dataset.foodThawStart);}
-      catch(error){alert(error?.message||'Auftaustatus konnte nicht gespeichert werden.');}
-      finally{if(button.isConnected&&!/^(Aufgetaut|Auftauen läuft)$/.test(button.getAttribute('aria-label')||''))button.disabled=false;}
+      const mode=button.dataset.foodThawAction;
+      if(button.disabled||button.getAttribute('aria-busy')==='true'||(mode!=='start'&&mode!=='undo'))return;
+      const id=String(button.dataset.foodThawStart);
+      const task=mode==='undo'?plannedThawTasks().find(item=>item.dueDate===todayIso()&&item.ingredientId===id):null;
+      const undo=task&&todayThawUndoAction(task);
+      if(mode==='undo'&&!undo)return;
+      button.setAttribute('aria-busy','true');
+      try{
+        if(undo)await changeTodayThaw(id,undo.portionId,undo.stamp);
+        else await startThawing(id);
+      }catch(error){alert(error?.message||(mode==='undo'?'Auftauen konnte nicht rückgängig gemacht werden.':'Auftaustatus konnte nicht gespeichert werden.'));}
+      finally{if(button.isConnected)button.removeAttribute('aria-busy');}
     }));
     root.querySelectorAll('[data-food-edit-free-meal]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();editFreeMealModal(button.dataset.foodEditFreeMeal);}));
     root.querySelectorAll('[data-food-edit-planned-meal]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();editPlannedMealQuantitiesModal(button.dataset.foodEditPlannedMeal);}));
@@ -6568,6 +6610,8 @@
     // V830: Beim Aufklappen nicht das gesamte App-Shell mit Header,
     // Navigation und Scroll-Kontext zerstören. Nur den Inhaltsbereich erneuern.
     if(!root.querySelector('.food-content-v544'))root.innerHTML=shell();
+    root.dispatchEvent(new CustomEvent('mod-food-nutrition-invalidate-v973',{bubbles:true}));
+    root.dataset.foodLoadRender=String(renderSerial);
     return paint(root,state);
   }
 
@@ -6649,9 +6693,15 @@
     const serial=++renderSerial;
     const root=ensureRoot();if(!root)return false;
     const tab=activeTab;
+    for(const entry of tabProgress.values())if(entry.pending&&entry!==tabProgress.get(tab)){
+      entry.pending=false;
+      entry.cancelNutrition?.();
+    }
     const previous=tabProgress.get(tab);
-    const progress={loaded:new Set(previous?.loaded||[]),pending:!previous?.ready,ready:!!previous?.ready,error:false};
+    const progress={loaded:new Set(previous?.loaded||[]),pending:true,ready:false,error:false,phase:0};
     tabProgress.set(tab,progress);
+    root.dataset.foodLoadRender='loading';
+    root.setAttribute('aria-busy','true');
     root.innerHTML=shell();
     wireTabs(root);
     let pending=true;
@@ -6669,12 +6719,32 @@
       }),'FOOD-Daten',FOOD_LOAD_TIMEOUT_MS);
       pending=false;
       if(epoch!==loadEpoch||tabProgress.get(tab)!==progress)return false;
-      progress.pending=false;
-      progress.ready=false;
       progress.error=FOOD_TAB_SOURCES[tab].some(key=>sourceState[key]!=='cloud');
-      if(serial!==renderSerial){progress.ready=!progress.error;syncProgress(root,tab);return false;}
+      if(serial!==renderSerial){
+        progress.pending=false;
+        syncProgress(root,tab);
+        return false;
+      }
+      progress.phase=5;
+      syncProgress(root,tab);
+      root.dataset.foodLoadRender=String(serial);
+      const nutrition=FOOD_NUTRITION_TABS.has(tab)&&!progress.error?waitForFoodNutrition(root,serial,progress):Promise.resolve(true);
       const painted=paint(root,data);
+      await foodNextPaint();
+      if(serial!==renderSerial||epoch!==loadEpoch)return false;
+      progress.phase=10;
+      syncProgress(root,tab);
+      const nutritionReady=await nutrition;
+      if(serial!==renderSerial||epoch!==loadEpoch)return false;
+      progress.pending=false;
+      progress.error=progress.error||!nutritionReady;
       progress.ready=painted&&!progress.error;
+      root.setAttribute('aria-busy','false');
+      if(!nutritionReady){
+        const target=root.querySelector('.food-content-v544');
+        target?.insertAdjacentHTML('afterbegin','<div class="food-cloud-warning-v548" role="status"><div><strong>Nährwerte noch nicht vollständig geladen</strong></div><button type="button" data-food-nutrition-retry>Erneut laden</button></div>');
+        target?.querySelector('[data-food-nutrition-retry]')?.addEventListener('click',()=>render());
+      }
       syncProgress(root,tab);
       return painted;
     }catch(error){
@@ -6685,6 +6755,7 @@
       progress.error=true;
       syncProgress(root,tab);
       if(serial!==renderSerial)return false;
+      root.setAttribute('aria-busy','false');
       renderFailure(root,error);
       return false;
     }

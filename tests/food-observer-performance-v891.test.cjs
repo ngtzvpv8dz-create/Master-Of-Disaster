@@ -12,7 +12,7 @@ const instrumented=original.replace(anchor,
 function setup(){
   let callback=null,scheduled=0;
   const window={};
-  const document={documentElement:{},addEventListener(){}};
+  const document={documentElement:{},getElementById(){return null;},addEventListener(){}};
   class MutationObserver{constructor(fn){callback=fn;}observe(){}}
   const schedule=()=>++scheduled;
   new Function('window','document','MutationObserver','setTimeout','clearTimeout',instrumented)(

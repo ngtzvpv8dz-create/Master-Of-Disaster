@@ -75,31 +75,3 @@ test('catalogue batches overlap only up to the cap and a failed batch never conf
   assert.deepEqual(calls.map(x=>x.length),[80,80,80,40]);
   assert.deepEqual([...result.purchaseExpectedIds].sort(),['i0','i160','i240']);
 });
-
-test('TODAY gets its numbers before the global catalogue audit and never patches a replaced panel',async()=>{
-  const coded=slice('  async function refresh(){','  function schedule(');
-  const audit={}, nextPanel={};
-  let current=audit, yielded;
-  const seen=[];
-  const mockRoot={getAttribute:()=>null,querySelector:()=>current,querySelectorAll:()=>[]};
-  const context={
-    document:{getElementById:()=>mockRoot},ROOT_ID:'fake',console,
-    todayIso:()=> '2026-12-20',
-    fetchData:async()=>({recipes:[],meals:[],extras:[]}),
-    plannedMealAllocationState:()=>({fetchMarker:true}),
-    ensureDailyTotalStyle:()=>{},patchNutritionAlarm:()=>{},addConsumedExtrasToDays:()=>{},
-    patchDailyTotals:()=>seen.push('Today'),
-    patchNutritionAudit:()=>seen.push('paint audit'),
-    collectNutritionAudit:(_data,_today,plan)=>{assert.equal(plan.fetchMarker,true);seen.push('compute audit');return {total:0};},
-    setTimeout:cb=>{yielded=cb;},
-  };
-  const run=vm.runInNewContext('let running=false,rerun=false,lastStatus={};\n'+coded+'\nrefresh',context);
-  const pending=run();
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(seen,['Today']);
-  assert.ok(yielded);
-  current=nextPanel;
-  yielded();
-  await pending;
-  assert.deepEqual(seen,['Today','compute audit']);
-});

@@ -12,6 +12,11 @@
   let timer=null;
   let running=false;
   let rerun=false;
+  let revision=0;
+  let snapshot=null;
+  let snapshotRequest=null;
+  let backgroundAuditToken=null;
+  let notifiedSerial=null;
   let lastStatus={recipes:0,meals:0,dynamicRecipes:0,dynamicMeals:0,unresolvedRecipes:[],unresolvedMeals:[]};
 
   const number=value=>{
@@ -667,7 +672,45 @@
     return {complete:true,kcal,protein,fat,carbs,proteinBound,fatBound,carbsBound,estimated,missing:[]};
   }
 
+  function finishSynchronously(steps){
+    let step;
+    do{step=steps.next();}while(!step.done);
+    return step.value;
+  }
+
+  function yieldToFoodUI(){
+    return new Promise(resolve=>setTimeout(resolve,0));
+  }
+
+  async function finishCooperatively(steps,isCurrent){
+    let deadline=performance.now()+7;
+    while(isCurrent()){
+      const step=steps.next();
+      if(step.done)return step.value;
+      if(performance.now()>=deadline){
+        await yieldToFoodUI();
+        deadline=performance.now()+7;
+      }
+    }
+    return null;
+  }
+
+  function afterFoodPaint(){
+    return new Promise(resolve=>{
+      // Two callbacks ensure there was a rendering opportunity between them.
+      // Keep hidden/background tabs from holding a refresh indefinitely.
+      let first,second;
+      const done=()=>{clearTimeout(fallback);if(first!=null)cancelAnimationFrame(first);if(second!=null)cancelAnimationFrame(second);resolve();};
+      const fallback=setTimeout(done,150);
+      first=requestAnimationFrame(()=>{second=requestAnimationFrame(done);});
+    });
+  }
+
   function plannedMealAllocationState(data){
+    return finishSynchronously(plannedMealAllocationSteps(data));
+  }
+
+  function* plannedMealAllocationSteps(data){
     const quantities=new Map((data?.inventory||[]).map(stock=>[String(stock.id),Math.max(0,number(stock.quantity)||0)]));
     const contexts=new Map();
     const allocations=new Map();
@@ -679,6 +722,7 @@
         String(a.id||'').localeCompare(String(b.id||'')));
 
     for(const meal of meals){
+      yield;
       const id=String(meal.id||'');
       const before={...cloneDataWithStock(data,quantities),forecastDate:String(meal.meal_date||''),isPlanningForecast:text(meal.status)==='planned'};
       contexts.set(id,before);
@@ -688,6 +732,7 @@
       const perIngredient=new Map();
       const items=[...withPreparedNutrition(meal.food_meal_ingredients||[],meal)].sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0));
       for(const item of items){
+        yield;
         if(number(item.prebooked_basis_amount)>0)continue;
         // Explicitly chosen stock is authoritative; never reserve a second,
         // potentially different generic variant for the same ingredient.
@@ -1543,6 +1588,10 @@
   // There is deliberately no stock/meal mutation, no auto-confirmation and no guessed batch.
   // Recipe-library entries and future planned meals are distinct audit targets.
   function collectNutritionAudit(data,fromDate=todayIso(),plan=plannedMealAllocationState(data)){
+    return finishSynchronously(nutritionAuditSteps(data,fromDate,plan));
+  }
+
+  function* nutritionAuditSteps(data,fromDate,plan){
     const buckets=[];
     const recipeMap=new Map((data.recipes||[]).map(r=>[String(r.id),r]));
     const mealMap=new Map((data.meals||[]).map(m=>[String(m.id),m]));
@@ -1569,7 +1618,7 @@
         }
       }
       const n=type==='meal'
-        ?nutritionForMeal(row,recipeMap,mealMap,data,context,allocations)
+        ?nutritionForMeal(row,recipeMap,mealMap,data,context,allocations,plan)
         :calculate(items,row.servings||1,context);
       if(!n.complete&&!issues.length){
         if(type==='meal'&&!(items||[]).length){
@@ -1589,10 +1638,12 @@
         date:row.meal_date||null,mealType:String(row.meal_type||''),issues});
     };
     for(const recipe of data.recipes||[]){
+      yield;
       inspect('recipe',recipe,recipe.food_recipe_ingredients||[],data);
     }
     for(const meal of data.meals||[]){
       if(String(meal.status)!=='planned'||String(meal.meal_date)<String(fromDate))continue;
+      yield;
       const context=plan.contexts.get(String(meal.id))||data;
       const allocations=plan.allocations.get(String(meal.id))||null;
       inspect('meal',meal,withPreparedNutrition(meal.food_meal_ingredients||[],meal),context,allocations);
@@ -1603,6 +1654,7 @@
       .filter(row=>row.is_active!==false&&number(row.quantity)>0)
       .map(row=>[String(row.id),row]));
     for(const product of data.products||[]){
+      yield;
       if(product.active===false)continue;
       const stock=stocks.get(String(product.inventory_id||''));
       if(!stock)continue;
@@ -1814,7 +1866,7 @@
     });
   }
 
-  function nutritionForMeal(meal,recipeMap,mealMap,data,context,allocations){
+  function nutritionForMeal(meal,recipeMap,mealMap,data,context,allocations,plan=null){
     const estimate=estimatedNutritionForMeal(meal);
     if(estimate)return estimate;
     const items=withPreparedNutrition(meal.food_meal_ingredients||[],meal);
@@ -1914,7 +1966,7 @@
       let original;
       if(source){
         const historicalSource=text(source.status)!=='planned'||!!source.inventory_booked_at;
-        const sourcePlan=historicalSource?null:plannedMealAllocationState(data);
+        const sourcePlan=historicalSource?null:(plan||plannedMealAllocationState(data));
         const sourceContext=historicalSource?data:(sourcePlan.contexts.get(String(source.id))||{...data,isPlanningForecast:true,forecastDate:source.meal_date});
         original=calculate(preparedOnly(withPreparedNutrition(source.food_meal_ingredients||[],source)),source.prepared_servings||1,sourceContext,sourcePlan?.allocations.get(String(source.id))||null,historicalSource);
       }else{
@@ -2218,7 +2270,7 @@
     const items=withPreparedNutrition(meal.food_meal_ingredients||[],meal);
     const context=plan.contexts.get(String(meal.id))||data;
     const allocations=plan.allocations.get(String(meal.id))||null;
-    let n=nutritionForMeal(meal,recipeMap,mealMap,data,context,allocations);
+    let n=nutritionForMeal(meal,recipeMap,mealMap,data,context,allocations,plan);
     const isBooked=text(meal.status)==='completed'||Boolean(meal.inventory_booked_at);
     const issueItems=[...items];
     if(meal.leftover_id||meal.source_meal_id){
@@ -2276,18 +2328,78 @@
     return {before,after};
   }
 
-  async function refresh(){
+  function invalidateNutrition(){
+    revision++;
+    snapshot=null;
+    snapshotRequest=null;
+    backgroundAuditToken=null;
+    notifiedSerial=null;
+  }
+
+  async function snapshotForNutrition(r){
+    const today=todayIso();
+    if(snapshot?.today===today&&Date.now()-snapshot.fetchedAt<60_000)return snapshot;
+    if(snapshotRequest?.today===today)return snapshotRequest.promise;
+    // Keep an in-flight read when a user changes tabs. Only a write, explicit
+    // retry or a day change invalidates data; no persisted/localStorage cache.
+    const request={today,promise:fetchData().then(data=>{
+      if(r!==revision)return null;
+      const result={data,today,fetchedAt:Date.now(),plan:null,audit:null,details:new Map(),
+        recipeMap:new Map(data.recipes.map(row=>[String(row.id),row])),
+        mealMap:new Map(data.meals.map(row=>[String(row.id),row]))};
+      snapshot=result;
+      return result;
+    })};
+    snapshotRequest=request;
+    try{return await request.promise;}finally{if(snapshotRequest===request)snapshotRequest=null;}
+  }
+
+  async function broadcastFoodNutritionReady(root,serial,ok,isCurrent){
+    if(serial===null||notifiedSerial===serial)return;
+    await afterFoodPaint();
+    if(!isCurrent()||notifiedSerial===serial)return;
+    notifiedSerial=serial;
+    root.dispatchEvent(new CustomEvent('mod-food-nutrition-ready-v973',{bubbles:true,detail:{serial,ok}}));
+  }
+
+  async function auditAfterInteractionReady(root,panel,s,r,serial){
+    if(!panel)return;
+    const token={};
+    backgroundAuditToken=token;
+    const isCurrent=()=>backgroundAuditToken===token&&revision===r&&root.getAttribute('aria-hidden')!=='true'
+      &&root.getAttribute('data-food-load-render')===serial&&root.querySelector('[data-food-nutrition-audit]')===panel;
+    // Never monopolize a turn immediately after deeming the tab ready.
+    await afterFoodPaint();
+    if(!isCurrent())return;
+    if(!s.audit){
+      const completed=await finishCooperatively(nutritionAuditSteps(s.data,s.today,s.plan),isCurrent);
+      if(completed&&isCurrent())s.audit=completed;
+    }
+    if(!s.audit||!isCurrent())return;
+    patchNutritionAudit(root,s.audit);
+    const {total,blocking,review,recipeTargets,productTargets,plannedMealTargets,targets}=s.audit;
+    lastStatus={...lastStatus,nutritionAudit:{total,blocking,review,recipeTargets,productTargets,plannedMealTargets,targets}};
+  }
+
+  async function refresh(force=true){
+    if(force)invalidateNutrition();
     if(running){rerun=true;return;}
     const root=document.getElementById(ROOT_ID);
     if(!root||root.getAttribute('aria-hidden')==='true')return;
+    const serial=root.getAttribute('data-food-load-render');
+    if(serial==='loading'||(serial!==null&&root.querySelector('[data-food-tab="inventory"].active')))return;
+    const startRevision=revision;
+    const isCurrent=()=>revision===startRevision&&root.getAttribute('data-food-load-render')===serial&&root.getAttribute('aria-hidden')!=='true';
     running=true;
     try{
-      const data=await fetchData();
-      const recipeMap=new Map(data.recipes.map(row=>[String(row.id),row]));
-      const mealMap=new Map(data.meals.map(row=>[String(row.id),row]));
+      const current=await snapshotForNutrition(startRevision);
+      if(!current||!isCurrent())return;
+      const {data,recipeMap,mealMap}=current;
       const unresolvedRecipes=[];
       const unresolvedMeals=[];
-      const planState=plannedMealAllocationState(data);
+      if(!current.plan)current.plan=await finishCooperatively(plannedMealAllocationSteps(data),()=>revision===startRevision&&root.getAttribute('aria-hidden')!=='true');
+      if(!current.plan||!isCurrent())return;
+      const planState=current.plan;
       let dynamicRecipes=0,dynamicMeals=0,allocationRows=0;
       const dailyTotals=new Map();
       const todayWarnings=[];
@@ -2297,39 +2409,49 @@
       // is collapsed or not mounted. Do not recalculate months of unseen history.
       const displayDates=new Set([todayIso(),...Array.from(root.querySelectorAll('[data-food-plan-day]'),group=>String(group.dataset.foodPlanDay||''))]);
       const visibleCardIds=new Set(Array.from(root.querySelectorAll('[data-food-meal-card]'),card=>String(card.dataset.foodMealCard||'')));
-      for(const meal of data.meals){
-        if(text(meal.status)==='skipped'||(!displayDates.has(String(meal.meal_date))&&!visibleCardIds.has(String(meal.id))))continue;
-        const detail=mealNutritionForDay(meal,recipeMap,mealMap,data,planState);
-        nutritionByMeal.set(String(meal.id),detail);
-        const {n}=detail;
-        recordDailyNutrition(dailyTotals,meal,n);
-      }
-
-      root.querySelectorAll('[data-food-recipe-card]').forEach(card=>{
-        const recipe=recipeMap.get(String(card.dataset.foodRecipeCard||''));
-        if(!recipe)return;
-        const recipeItems=recipe.food_recipe_ingredients||[];
-        const n=calculate(recipeItems,recipe.servings||1,data);
-        allocationRows+=patchIngredientAllocations(card,recipeItems,data,null,{show:true});
-        if(patchMeta(card,n))dynamicRecipes++;
-        else unresolvedRecipes.push({id:recipe.id,title:recipe.title,missing:n.missing||[]});
-      });
-
-      root.querySelectorAll('[data-food-meal-card]').forEach(card=>{
-        const meal=mealMap.get(String(card.dataset.foodMealCard||''));
-        if(!meal)return;
-        if(text(meal.status)==='skipped'){card.dataset.foodNutritionV711='skipped';return;}
-        const {n,items,context:mealContext,allocations:mealAllocations,issues}=nutritionByMeal.get(String(meal.id));
-        allocationRows+=patchIngredientAllocations(card,items,mealContext,mealAllocations,{show:text(meal.status)!=='completed'});
-        patchMealNutritionProblems(card,issues);
-        if(String(meal.meal_date)===todayIso()&&issues.length){
-          todayWarnings.push({id:String(meal.id),title:String(meal.title||'Mahlzeit'),type:String(meal.meal_type||''),issues});
+      const criticalSteps=function*(){
+        for(const meal of data.meals){
+          if(text(meal.status)==='skipped'||(!displayDates.has(String(meal.meal_date))&&!visibleCardIds.has(String(meal.id))))continue;
+          yield;
+          const id=String(meal.id);
+          if(!current.details.has(id))current.details.set(id,mealNutritionForDay(meal,recipeMap,mealMap,data,planState));
+          const detail=current.details.get(id);
+          nutritionByMeal.set(id,detail);
+          const {n}=detail;
+          recordDailyNutrition(dailyTotals,meal,n);
         }
-        if(String(meal.meal_date)===todayIso()&&!n?.complete)
-          unresolvedTargets.push({type:'meal',id:String(meal.id),title:String(meal.title||'Mahlzeit')});
-        if(patchMeta(card,nutritionForDisplayedMeal(meal,n)))dynamicMeals++;
-        else unresolvedMeals.push({id:meal.id,title:meal.title,missing:n?.missing||[]});
-      });
+        for(const card of root.querySelectorAll('[data-food-recipe-card]')){
+          yield;
+          const recipe=recipeMap.get(String(card.dataset.foodRecipeCard||''));
+          if(!recipe)continue;
+          const recipeItems=recipe.food_recipe_ingredients||[];
+          const n=calculate(recipeItems,recipe.servings||1,data);
+          allocationRows+=patchIngredientAllocations(card,recipeItems,data,null,{show:true});
+          if(patchMeta(card,n))dynamicRecipes++;
+          else unresolvedRecipes.push({id:recipe.id,title:recipe.title,missing:n.missing||[]});
+        }
+
+        for(const card of root.querySelectorAll('[data-food-meal-card]')){
+          yield;
+          const meal=mealMap.get(String(card.dataset.foodMealCard||''));
+          if(!meal)continue;
+          if(text(meal.status)==='skipped'){card.dataset.foodNutritionV711='skipped';continue;}
+          const detail=nutritionByMeal.get(String(meal.id));
+          if(!detail)continue; // a day may have mounted during a cooperative yield
+          const {n,items,context:mealContext,allocations:mealAllocations,issues}=detail;
+          allocationRows+=patchIngredientAllocations(card,items,mealContext,mealAllocations,{show:text(meal.status)!=='completed'});
+          patchMealNutritionProblems(card,issues);
+          if(String(meal.meal_date)===todayIso()&&issues.length){
+            todayWarnings.push({id:String(meal.id),title:String(meal.title||'Mahlzeit'),type:String(meal.meal_type||''),issues});
+          }
+          if(String(meal.meal_date)===todayIso()&&!n?.complete)
+            unresolvedTargets.push({type:'meal',id:String(meal.id),title:String(meal.title||'Mahlzeit')});
+          if(patchMeta(card,nutritionForDisplayedMeal(meal,n)))dynamicMeals++;
+          else unresolvedMeals.push({id:meal.id,title:meal.title,missing:n?.missing||[]});
+        }
+        return true;
+      };
+      if(!await finishCooperatively(criticalSteps(),isCurrent))return;
 
       // Zusatzartikel können die Tagesbilanz ebenfalls unvollständig machen.
       // Ein fehlender Makrowert ist NICHT null kcal, auch nicht bei Brausetabletten.
@@ -2350,13 +2472,7 @@
       patchNutritionAlarm(root,todayWarnings);
       patchDailyTotals(root,dailyTotals,unresolvedTargets);
 
-      // Give the browser a frame to show the totals before auditing the full
-      // recipe catalogue. Do not patch an audit panel replaced in the meantime.
       const auditPanel=root.querySelector('[data-food-nutrition-audit]');
-      await new Promise(resolve=>setTimeout(resolve,32));
-      const globalAudit=collectNutritionAudit(data,todayIso(),planState);
-      if(auditPanel&&root.querySelector('[data-food-nutrition-audit]')===auditPanel)
-        patchNutritionAudit(root,globalAudit);
       lastStatus={
         todayUnresolvedTargets:unresolvedTargets,
         dayTotals:[...dailyTotals].map(([date,day])=>({date,...day})),
@@ -2369,25 +2485,25 @@
         unresolvedRecipes,
         unresolvedMeals,
         nutritionAlarmMeals:todayWarnings,
-        nutritionAudit:{total:globalAudit.total,blocking:globalAudit.blocking,
-          review:globalAudit.review,recipeTargets:globalAudit.recipeTargets,
-          productTargets:globalAudit.productTargets,
-          plannedMealTargets:globalAudit.plannedMealTargets,
-          targets:globalAudit.targets},
+        ...(current.audit?{nutritionAudit:current.audit}:{}),
         refreshedAt:new Date().toISOString()
       };
+      await broadcastFoodNutritionReady(root,serial,true,isCurrent);
+      if(isCurrent())void auditAfterInteractionReady(root,auditPanel,current,startRevision,serial)
+        .catch(error=>console.warn('V711 FOOD nutrition audit:',error));
     }catch(error){
       console.warn('V711 FOOD dynamic nutrition + allocations:',error);
       lastStatus={...lastStatus,error:error?.message||String(error),refreshedAt:new Date().toISOString()};
+      await broadcastFoodNutritionReady(root,serial,false,isCurrent);
     }finally{
       running=false;
-      if(rerun){rerun=false;schedule(250);}
+      if(rerun){rerun=false;schedule(0);}
     }
   }
 
   function schedule(delay=180){
     clearTimeout(timer);
-    timer=setTimeout(()=>refresh(),delay);
+    timer=setTimeout(()=>refresh(false),delay);
   }
 
   // V891: The original document-wide observer refreshed nutrition after ANY
@@ -2400,9 +2516,39 @@
     return Boolean(node.querySelector?.('[data-food-meal-card], [data-food-recipe-card]'));
   }
   const observer=new MutationObserver(mutations=>{
+    if(mutations.some(m=>m.type==='attributes'&&m.target.id===ROOT_ID)){
+      if(document.getElementById(ROOT_ID)?.hasAttribute('data-food-load-render'))schedule(0);
+      return;
+    }
+    const root=document.getElementById(ROOT_ID);
+    if(root?.hasAttribute('data-food-load-render'))return;
     if(mutations.some(m=>m.type==='childList'&&Array.from(m.addedNodes||[]).some(isFoodRenderNode)))schedule();
   });
-  observer.observe(document.documentElement,{subtree:true,childList:true});
+  observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['data-food-load-render']});
+  document.addEventListener('mod-food-nutrition-local-mount-v973',event=>{
+    const day=event.detail?.dayElement||event.target;
+    const root=document.getElementById(ROOT_ID);
+    if(!root?.contains(day)||!snapshot?.plan)return; // the critical refresh will patch any cards already mounted
+    const s=snapshot,r=revision,serial=root.getAttribute('data-food-load-render');
+    const isCurrent=()=>snapshot===s&&revision===r&&root.getAttribute('data-food-load-render')===serial
+      &&root.getAttribute('aria-hidden')!=='true'&&root.contains(day);
+    const steps=function*(){
+      for(const card of day.querySelectorAll('[data-food-meal-card]')){
+        yield;
+        const id=String(card.dataset.foodMealCard||'');
+        const meal=s.mealMap.get(id);
+        if(!meal)continue;
+        if(text(meal.status)==='skipped'){card.dataset.foodNutritionV711='skipped';continue;}
+        if(!s.details.has(id))s.details.set(id,mealNutritionForDay(meal,s.recipeMap,s.mealMap,s.data,s.plan));
+        const {n,items,context,allocations,issues}=s.details.get(id);
+        patchIngredientAllocations(card,items,context,allocations,{show:text(meal.status)!=='completed'});
+        patchMealNutritionProblems(card,issues);
+        patchMeta(card,nutritionForDisplayedMeal(meal,n));
+      }
+    };
+    void finishCooperatively(steps(),isCurrent).catch(error=>console.warn('V711 FOOD local nutrition:',error));
+  });
+  document.addEventListener('mod-food-nutrition-invalidate-v973',()=>invalidateNutrition());
   // New details can reuse the issues already calculated for this exact card.
   document.addEventListener('mod-food-meal-details-opened-v1',event=>{
     const card=event.target;
@@ -2433,35 +2579,41 @@
   }
 
 
-  function openAuditTarget(type,id,date){
+  let auditNavigation=0;
+  async function openAuditTarget(type,id,date){
     const root=document.getElementById(ROOT_ID);
     if(!root)return;
-    const activateTab=name=>{
-      const tab=root.querySelector('[data-food-tab="'+name+'"]');
-      if(tab&&!tab.classList.contains('active'))tab.click();
-    };
-    if(type==='meal'){
-      if(date&&date!==todayIso())activateTab('plan');
-      else activateTab('today');
-    }else if(type==='recipe')activateTab('recipes');
-    else if(type==='product')activateTab('inventory');
-    requestAnimationFrame(()=>{
-      if(type==='meal'&&date){
-        const group=[...(root.querySelectorAll('[data-food-plan-day]')||[])]
-          .find(node=>String(node.dataset.foodPlanDay)===date);
-        if(group)group.open=true;
+    const token=++auditNavigation;
+    const tabName=type==='meal'?(date&&date!==todayIso()?'plan':'today')
+      :type==='recipe'?'recipes':type==='product'?'inventory':null;
+    if(!tabName)return;
+    const tab=()=>root.querySelector('[data-food-tab="'+tabName+'"]');
+    if(!tab()?.classList.contains('active'))tab()?.click();
+    const selector=type==='recipe'?'[data-food-recipe-card]'
+      :type==='product'?'[data-food-stock-card]':'[data-food-meal-card]';
+    const attr=type==='recipe'?'foodRecipeCard':type==='product'?'foodStockCard':'foodMealCard';
+    const end=Date.now()+10_000;
+    while(token===auditNavigation&&Date.now()<end){
+      await afterFoodPaint();
+      if(token!==auditNavigation||root.getAttribute('aria-hidden')==='true'||!tab()?.classList.contains('active'))return;
+      const progress=root.querySelector('[data-food-tab-progress="'+tabName+'"]');
+      if(!progress?.hasAttribute('data-loading')){
+        const group=tabName==='plan'?[...root.querySelectorAll('[data-food-plan-day]')]
+          .find(node=>String(node.dataset.foodPlanDay)===date):root;
+        if(group&&group!==root&&!group.open)group.open=true;
+        const card=group&&[...group.querySelectorAll(selector)].find(node=>String(node.dataset[attr])===id);
+        if(card){
+          const toggle=type==='product'?null:
+            card.querySelector(type==='recipe'?'[data-food-recipe-toggle]':'[data-food-meal-toggle]');
+          if(toggle?.getAttribute('aria-expanded')==='false')toggle.click();
+          card.scrollIntoView?.({behavior:'smooth',block:'center'});
+          toggle?.focus?.({preventScroll:true});
+          return;
+        }
       }
-      const selector=type==='recipe'?'[data-food-recipe-card]'
-        :type==='product'?'[data-food-stock-card]':'[data-food-meal-card]';
-      const attr=type==='recipe'?'foodRecipeCard':type==='product'?'foodStockCard':'foodMealCard';
-      const card=[...(root.querySelectorAll(selector)||[])]
-        .find(node=>String(node.dataset[attr])===id);
-      const toggle=type==='product'?null:
-        card?.querySelector(type==='recipe'?'[data-food-recipe-toggle]':'[data-food-meal-toggle]');
-      if(toggle?.getAttribute('aria-expanded')==='false')toggle.click();
-      card?.scrollIntoView?.({behavior:'smooth',block:'center'});
-      toggle?.focus?.({preventScroll:true});
-    });
+      // Lazy day bodies mount on the browser's subsequent native toggle event.
+      await new Promise(resolve=>setTimeout(resolve,40));
+    }
   }
 
   document.addEventListener('click',event=>{
@@ -2487,7 +2639,6 @@
         openUnresolvedTarget('extra',String(target.dataset.foodExtraGoto||''));
       else openUnresolvedTarget('meal',String(target.dataset.foodNutritionGoto||''));
     }
-    if(event.target?.closest?.('[data-food-tab],[data-food-edit-recipe],[data-food-edit-planned-meal],[data-food-edit-free-meal]'))schedule(450);
   },true);
 
   window.__modFoodNutritionV711={

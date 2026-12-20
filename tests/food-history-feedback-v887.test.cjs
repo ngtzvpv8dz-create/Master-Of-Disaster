@@ -31,6 +31,7 @@ function isolatedHistory(){
 
 test('Confirmed extra snack is visible on its original date even without a meal',()=>{
   const ctx=isolatedHistory();
+  ctx.expandedHistoryDays.add('2026-10-25');
   const html=ctx.historyView({meals:[],extras:[{
     id:'snack-1',consumption_date:'2026-10-25',kind:'snack',
     title:'Barebells Caramel Peanut',quantity:55,unit:'g',
