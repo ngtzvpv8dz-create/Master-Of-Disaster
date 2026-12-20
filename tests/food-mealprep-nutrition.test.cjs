@@ -8,7 +8,7 @@ assert.ok(cut>0,'Nutrition module entry point');
 const sandbox={};
 new Function('window','document','MutationObserver',
   source.slice(0,cut)+'window.__test={nutritionForMeal,confirmedAllocationNutrition};})();'
-)(sandbox,{documentElement:{}},class{observe(){}});
+)(sandbox,{documentElement:{},addEventListener(){}},class{observe(){}});
 const {nutritionForMeal,confirmedAllocationNutrition}=sandbox.__test;
 const ingredient={id:'pepper',name:'Blockpaprika grün',quantity:154,unit:'g',
   allocation_override:[{inventory_id:'stock',lot_id:'consumed-lot',product_id:'pepper-product',

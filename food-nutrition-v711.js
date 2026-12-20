@@ -1708,7 +1708,9 @@
     }
   }
 
+  const mealCardIssues=new WeakMap();
   function patchMealNutritionProblems(card,issues){
+    mealCardIssues.set(card,issues);
     const ids=new Set(issues.map(issue=>issue.id).filter(Boolean));
     const names=new Set(issues.map(issue=>key(issue.name)));
     card.querySelectorAll('[data-food-ingredient-id]').forEach(li=>{
@@ -2372,6 +2374,13 @@
     if(mutations.some(m=>m.type==='childList'&&Array.from(m.addedNodes||[]).some(isFoodRenderNode)))schedule();
   });
   observer.observe(document.documentElement,{subtree:true,childList:true});
+  // New details can reuse the issues already calculated for this exact card.
+  document.addEventListener('mod-food-meal-details-opened-v1',event=>{
+    const card=event.target;
+    if(!card?.matches?.('[data-food-meal-card]'))return;
+    const issues=mealCardIssues.get(card);
+    if(issues)patchMealNutritionProblems(card,issues);
+  });
 
   // Einheitliches Zielverhalten fuer alle Quellen offener Tageswerte.
   function openUnresolvedTarget(type,id){

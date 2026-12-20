@@ -808,7 +808,19 @@
     return {data:[...identities,...positions]};
   }
 
-  async function remoteData(){
+  // Paint today's verified titles while the complete snapshot is loading.
+  // Preview data is never fed to any editing, nutrition or booking controls.
+  async function loadTodayPreview(supabase,userId,show){
+    const date=todayIso();
+    const result=await safeQuery('Tagesvorschau',supabase.from('food_meals')
+      .select('meal_type,title,status,sort_order').eq('user_id',userId)
+      .eq('meal_date',date).order('sort_order'),SESSION_TIMEOUT_MS);
+    if(result?.error||!Array.isArray(result?.data)||todayIso()!==date)return;
+    const session=await withTimeout(supabase.auth.getSession(),'Tagesvorschau-Sitzung',SESSION_TIMEOUT_MS);
+    if(!session?.error&&session?.data?.session?.user?.id===userId&&todayIso()===date)show(result.data);
+  }
+
+  async function remoteData(showToday){
     const supabase=client();
     if(!supabase)return unavailableSnapshot('Cloud-Verbindung fehlt.');
     let session;
@@ -821,6 +833,7 @@
     const user=session?.data?.session?.user;
     if(session?.error||!user?.id)return unavailableSnapshot('Cloud-Sitzung ist nicht verfügbar.');
 
+    if(showToday)void loadTodayPreview(supabase,user.id,showToday).catch(()=>{});
     const results=await Promise.all([
       safeQuery('Mahlzeiten',supabase.from('food_meals').select('id,meal_date,meal_type,title,status,sort_order,note,recipe_id,prepared_servings,eaten_servings,leftover_id,source_meal_id,prepared_at,inventory_booked_at,prepared_sources_snapshot,calories_kcal_per_serving_override,rating,rating_updated_at,rating_note,cooking_instructions_override,food_meal_ingredients(id,name,label,quantity,unit,quantity_confirmed,sort_order,inventory_id,thaw_started_at,allocation_override,eaten_only_extra,explicit_stock_selection)').lte('meal_date',planningHorizonIso()).order('meal_date').order('sort_order')),
       safeQuery('Vorrat',supabase.from('food_inventory_overview').select('id,name,family_name,variant_label,catalog_family_name,catalog_group_label,catalog_variant_label,quantity,unit,quantity_label,forecast_label,tone,note,sort_order,is_active,opened,use_priority,pending_weighing,shopping_excluded').order('sort_order')),
@@ -878,9 +891,9 @@
     };
   }
 
-  async function load(){
+  async function load(showToday){
     if(loadPromise)return loadPromise;
-    loadPromise=remoteData().catch(error=>{
+    loadPromise=remoteData(showToday).catch(error=>{
       console.warn('V548 FOOD Cloud-Daten nicht erreichbar.',error);
       return unavailableSnapshot(error?.message||'Cloud-Daten konnten nicht geladen werden.');
     });
@@ -2320,6 +2333,8 @@
     return res.data;
   }
 
+  const mealDetailsSlot=html=>'<div data-food-meal-details-slot style="display:contents">'+html+'</div>';
+
   function mealCard(meal,inHistory=false){
     const status=normalizedStatus(meal.status);
     const expanded=expandedMeals.has(String(meal.id));
@@ -2424,8 +2439,7 @@
         +(num(meal.calories_kcal_per_serving_override)!==null
           ?'<p class="food-meal-plan-note-v581"><strong>'+esc(Math.round(Number(meal.calories_kcal_per_serving_override)).toLocaleString('de-DE'))+' kcal</strong> · '+esc(String(meal.note||'').includes('1216 g')?'1.216 g Pfannenrest':'Meal-Prep-Portion')+' · Zutaten bereits bei der Zubereitung gebucht</p>'
           :'')
-        +details
-        +confirmFrozen
+        +mealDetailsSlot(details+confirmFrozen)
         +(sourceMeal&&status==='planned'
           ?'<div class="food-meal-plan-actions-v630"><button type="button" class="food-action-v544 compact" data-food-mealprep-weight="'+esc(meal.id)+'">⚖️ Portionsgewicht &amp; Bestandteile</button></div>'
           :'')
@@ -2452,7 +2466,7 @@
           +'<b aria-hidden="true">'+(expanded?'−':'+')+'</b>'
         +'</button>'
         +dailyCreatineReminderMarkup(meal)
-        +freezeHint+view.details+planNote
+        +freezeHint+mealDetailsSlot(view.details+planNote)
         +'<p class="food-meal-plan-note-v581">'+esc(mealPlanMeta(meal)+' · '+statusMeta)+'</p>'
         +(status==='planned'?'<div class="food-meal-plan-actions-v630">'+quantityAction+action+skipAction+'</div>':'')
         +(status==='skipped'?'<div class="food-meal-plan-actions-v630">'+reopenAction+'</div>':'')
@@ -2482,7 +2496,7 @@
         +'<b aria-hidden="true">'+(expanded?'−':'+')+'</b>'
       +'</button>'
       +dailyCreatineReminderMarkup(meal)
-      +details+(status==='planned'?'<div class="food-meal-plan-actions-v630">'+action+skipAction+'</div>':'')
+      +mealDetailsSlot(details)+(status==='planned'?'<div class="food-meal-plan-actions-v630">'+action+skipAction+'</div>':'')
       +(status==='skipped'?'<div class="food-meal-plan-actions-v630">'+reopenAction+'</div>':'')
       +mealRatingMarkup+tasteAction
       +'</article>';
@@ -6432,22 +6446,38 @@
   }
 
   function toggleMealCard(id){
+    const meal=(state?.meals||[]).find(row=>String(row.id)===id);
+    if(!meal)return;
     const root=ensureRoot();
-    const before=[...(root?.querySelectorAll('[data-food-meal-card]')||[])]
-      .find(card=>String(card.dataset.foodMealCard)===String(id));
-    const beforeTop=before?.getBoundingClientRect().top;
-    if(expandedMeals.has(id))expandedMeals.delete(id);
-    else expandedMeals.add(id);
-    renderState();
-    // Das angetippte Gericht bleibt beim Umschalten an derselben Position,
-    // statt auf iOS scheinbar wegzuspringen.
-    const after=[...(root?.querySelectorAll('[data-food-meal-card]')||[])]
-      .find(card=>String(card.dataset.foodMealCard)===String(id));
-    if(beforeTop!==undefined&&after&&Number.isFinite(beforeTop)){
-      const displacement=after.getBoundingClientRect().top-beforeTop;
-      if(Math.abs(displacement)>1&&Number.isFinite(displacement))
-        window.scrollBy(0,displacement);
+    const card=[...(root?.querySelectorAll('[data-food-meal-card]')||[])]
+      .find(node=>String(node.dataset.foodMealCard)===id);
+    const button=card?.querySelector('[data-food-meal-toggle]');
+    const details=card?.querySelector('[data-food-meal-details-slot]');
+    if(!button||!details)return;
+    const expanded=!expandedMeals.has(id);
+    if(expanded){
+      expandedMeals.add(id);
+      try{
+        const template=document.createElement('template');
+        template.innerHTML=mealCard(meal);
+        const next=template.content.querySelector('[data-food-meal-details-slot]');
+        if(!next)throw new Error('FOOD meal details slot missing');
+        wire(next);
+        details.replaceChildren(...next.childNodes);
+      }catch(error){
+        expandedMeals.delete(id);
+        console.error('Mahlzeit konnte nicht aufgeklappt werden.',error);
+        return;
+      }
+    }else{
+      expandedMeals.delete(id);
+      details.replaceChildren();
     }
+    card.classList.toggle(card.matches('.food-recipe-card-v544')?'is-expanded-v572':'is-expanded-v573',expanded);
+    button.setAttribute('aria-expanded',String(expanded));
+    const icon=button.querySelector('b[aria-hidden]');
+    if(icon)icon.textContent=expanded?'−':'+';
+    if(expanded)card.dispatchEvent(new CustomEvent('mod-food-meal-details-opened-v1',{bubbles:true}));
   }
 
   // V884: Eine fehlerhafte Datenantwort oder einzelne kaputte Karte darf FOOD
@@ -6479,16 +6509,34 @@
     root.querySelector('[data-food-retry]')?.addEventListener('click',()=>{loadPromise=null;render();});
   }
 
+  function todayPreviewMarkup(meals){
+    const labels={planned:'Geplant',completed:'Erledigt',skipped:'Übersprungen'};
+    return '<div class="food-section-head-v544"><div><h3>Dein Tagesplan</h3></div></div>'+
+      '<p class="food-loading-v544" role="status">Mahlzeiten geladen. Details und Vorrat werden noch geladen …</p>'+
+      '<div class="food-meal-list-v544">'+(meals.length?meals.map(meal=>
+        '<article class="food-meal-card-v544"><small>'+esc(MEAL_LABELS[meal.meal_type]||'Mahlzeit')+
+        '</small><h4>'+esc(meal.title||'Mahlzeit')+'</h4><em>'+esc(labels[meal.status]||'')+'</em></article>'
+      ).join(''):'<p>Heute ist nichts eingeplant.</p>')+'</div>';
+  }
+
   async function render(){
     const serial=++renderSerial;
     const root=ensureRoot();if(!root)return false;
     root.innerHTML=shell();
+    let pending=true;
+    const showToday=activeTab==='today'?meals=>{
+      if(!pending||serial!==renderSerial||activeTab!=='today'||root.getAttribute('aria-hidden')==='true')return;
+      const target=root.querySelector('.food-content-v544');
+      if(target)target.innerHTML=todayPreviewMarkup(meals);
+    }:null;
     try{
-      const data=await withTimeout(load(),'FOOD-Daten',FOOD_LOAD_TIMEOUT_MS);
+      const data=await withTimeout(load(showToday),'FOOD-Daten',FOOD_LOAD_TIMEOUT_MS);
+      pending=false;
       if(serial!==renderSerial)return false;
       state=data;
       return paint(root,data);
     }catch(error){
+      pending=false;
       if(serial!==renderSerial)return false;
       renderFailure(root,error);
       return false;
