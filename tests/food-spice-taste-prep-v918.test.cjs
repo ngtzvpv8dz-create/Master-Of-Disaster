@@ -76,7 +76,7 @@ test('taste feedback only after a completed meal and explicit user confirmation'
   assert.match(food,/record_food_ingredient_taste_feedback/);
   assert.match(food,/row.preference==='Würde ich probieren'/);
   assert.match(food,/sourceIsReal\('preferences'\)/);
-  assert.match(food,/preferences:take\('preferences',15/);
+  assert.match(food,/preferences:\(\)=>safeQuery\('Zutatenvorlieben'/);
 });
 test('V1 food, nutrition and style assets are cache-busted in each import context',()=>{
   require('./food-release-cache-helper.cjs').verifyFoodReleaseCache(index,runtime);
