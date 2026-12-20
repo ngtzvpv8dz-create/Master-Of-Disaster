@@ -2204,6 +2204,65 @@
   }
 
 
+  function syncThawReminder(ingredientId){
+    plannedAllocationCacheState=null;
+    plannedAllocationCache=null;
+    plannedThawCacheState=null;
+    plannedThawCache=null;
+    if(activeTab!=='today')return;
+    const root=ensureRoot();
+    const panel=root?.querySelector('.food-thaw-today-v736');
+    if(!panel||root.getAttribute('aria-hidden')==='true')return;
+    const find=area=>[...(area?.querySelectorAll('[data-food-thaw-start]')||[])]
+      .find(button=>String(button.dataset.foodThawStart)===ingredientId);
+    const button=find(panel);
+    if(!button)return;
+    const template=document.createElement('template');
+    template.innerHTML=thawTodayAlertsMarkup();
+    const next=find(template.content);
+    const row=button.closest('.food-thaw-entry-v739');
+    const nextRow=next?.closest('.food-thaw-entry-v739');
+    if(!nextRow){
+      row?.remove();
+      if(!panel.querySelector('[data-food-thaw-start]'))panel.remove();
+      return;
+    }
+    const copy=row.querySelector('.food-thaw-copy-v739');
+    const nextCopy=nextRow.querySelector('.food-thaw-copy-v739');
+    if(copy&&nextCopy){wire(nextCopy);copy.replaceWith(nextCopy);}
+    row.className=nextRow.className;
+    button.className=next.className;
+    for(const attr of ['aria-pressed','aria-label','title'])button.setAttribute(attr,next.getAttribute(attr));
+    button.disabled=next.disabled;
+  }
+
+  function storeThawTimestamp(ingredientId,stamp){
+    const row=(state?.meals||[]).flatMap(meal=>meal.ingredients||[])
+      .find(item=>String(item.id)===ingredientId);
+    if(row&&stamp)row.thaw_started_at=row.thaw_started_at||stamp;
+  }
+
+  function storeSelectedThaw(chosen,updated,ingredientId){
+    const stamp=updated?.thaw_started_at;
+    if(!stamp||String(updated?.id)!==String(chosen.id)||
+       updated.status!=='thawing'||String(updated.frozen_lot_id)!==String(chosen.frozen_lot_id))
+      throw new Error('Der Server hat den Auftau-Start nicht eindeutig bestätigt. Bitte Status erneut laden.');
+    const portion=(state?.freezer||[]).find(p=>String(p.id)===String(chosen.id));
+    if(portion?.status==='frozen'){
+      portion.status=updated.status;
+      portion.thaw_started_at=stamp;
+      portion.updated_at=stamp;
+    }
+    const lot=(state?.lots||[]).find(l=>String(l.id)===String(updated.frozen_lot_id));
+    if(lot&&frozenStorageLocation(lot.storage_location)){
+      lot.storage_location='Kühlschrank';
+      if(lot.batch_data)lot.batch_data={...lot.batch_data,thaw_started_at:stamp};
+      lot.updated_at=stamp;
+    }
+    storeThawTimestamp(ingredientId,stamp);
+    syncThawReminder(ingredientId);
+  }
+
   async function startThawing(ingredientId){
     if(!sourceIsReal('meals'))throw new Error('Die Mahlzeitdaten sind gerade nicht sicher mit der Cloud synchronisiert.');
     const id=String(ingredientId||'');
@@ -2233,8 +2292,7 @@
           const res=await supabase.rpc('advance_food_freezer_portion',{
             p_portion_id:chosen.id,p_action:'start_thaw'});
           if(res.error)throw res.error;
-          plannedThawCacheState=null;plannedThawCache=null;
-          loadPromise=null;await render();
+          storeSelectedThaw(chosen,res.data,id);
         });
     }
     const supabase=client();if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
@@ -2244,15 +2302,41 @@
       'Auftauen und Vorrat synchronisieren',12000
     );
     if(result?.error)throw result.error;
-    localItem.thaw_started_at=result.data?.thaw_started_at||new Date().toISOString();
-    plannedThawCacheState=null;
-    plannedThawCache=null;
-    loadPromise=null;
-    await render();
-    return localItem.thaw_started_at;
+    const stamp=result.data?.thaw_started_at;
+    if(!stamp)throw new Error('Der Server hat den Auftau-Start nicht eindeutig bestätigt. Bitte Status erneut laden.');
+    storeThawTimestamp(id,stamp);
+    if(Number(result.data?.linked_portions_started)>0){
+      // A concurrent client linked physical lots after this view was loaded.
+      // Refresh only in this exceptional case; do not infer unspecified lot IDs.
+      loadPromise=null;
+      await render();
+      return stamp;
+    }
+    syncThawReminder(id);
+    return stamp;
+  }
+
+  // A linked one-meal/one-leftover batch can contain unequal physical servings.
+  // Fractional recipe weights stay in the data for nutrition and stock; the
+  // meal card describes what is on the plate, not how the batch is weighted.
+  function linkedTwoMealPortions(meal){
+    if(!meal?.id||meal.leftover_id&&!meal.source_meal_id||normalizedStatus(meal.status)==='skipped')return null;
+    const source=meal.source_meal_id?mealPrepSource(meal):meal;
+    const prepared=num(source?.prepared_servings),eaten=num(source?.eaten_servings);
+    if(prepared!==2||eaten===null||eaten<=0||eaten>=prepared)return null;
+    const children=(state?.meals||[]).filter(row=>String(row.source_meal_id||'')===String(source.id)&&normalizedStatus(row.status)!=='skipped');
+    if(children.length!==1)return null;
+    const child=children[0];
+    const rest=num(child.eaten_servings);
+    if(rest===null||rest<=0||Math.abs(eaten+rest-prepared)>.011)return null;
+    const first=eaten>rest+.011?'1 große Portion':rest>eaten+.011?'1 kleinere Portion':'1 Portion';
+    const second=eaten>rest+.011?'1 kleinere Portion':rest>eaten+.011?'1 große Portion':'1 Portion';
+    return {first,second};
   }
 
   function mealPlanMeta(meal){
+    const linked=linkedTwoMealPortions(meal);
+    if(linked)return meal.source_meal_id?linked.second:linked.first+' · '+linked.second+' Meal Prep';
     const prepared=Math.max(.01,Number(meal.prepared_servings)||1);
     const eaten=Math.max(.01,Number(meal.eaten_servings)||prepared);
     const rest=Math.max(0,prepared-eaten);
@@ -2432,7 +2516,7 @@
         :'';
       return '<article class="food-recipe-card-v544 food-leftover-meal-v632 '+(frozenPrep?'is-frozen-mealprep-v804 ':'')+(expanded?'is-expanded-v572':'')+'" data-food-meal-card="'+esc(meal.id)+'">'
         +'<button type="button" class="food-recipe-toggle-v572" data-food-meal-toggle="'+esc(meal.id)+'" aria-expanded="'+expanded+'">'
-          +'<span><small class="food-recipe-type-v544">'+esc(String(MEAL_LABELS[meal.meal_type]||meal.meal_type||'Mahlzeit').toLocaleUpperCase('de-DE'))+' · MEAL PREP'+(prepStorage?' · '+esc(prepStorage):'')+(sourceLabel?' · vom '+esc(sourceLabel):'')+'</small><h4>'+esc(title)+'</h4><em>'+esc(portionLabel(meal.eaten_servings||meal.prepared_servings||1)+' · '+(mealPrepReady?'bereits vorbereitet':'wird vorher vorbereitet'))+'</em>'+(extrasSummary?'<small class="food-meal-extras-summary-v703">'+esc(extrasSummary)+'</small>':'')+'</span>'
+          +'<span><small class="food-recipe-type-v544">'+esc(String(MEAL_LABELS[meal.meal_type]||meal.meal_type||'Mahlzeit').toLocaleUpperCase('de-DE'))+' · MEAL PREP'+(prepStorage?' · '+esc(prepStorage):'')+(sourceLabel?' · vom '+esc(sourceLabel):'')+'</small><h4>'+esc(title)+'</h4><em>'+esc(mealPlanMeta(meal)+' · '+(mealPrepReady?'bereits vorbereitet':'wird vorher vorbereitet'))+'</em>'+(extrasSummary?'<small class="food-meal-extras-summary-v703">'+esc(extrasSummary)+'</small>':'')+'</span>'
           +'<b aria-hidden="true">'+(expanded?'−':'+')+'</b>'
         +'</button>'
         +dailyCreatineReminderMarkup(meal)
@@ -2482,7 +2566,7 @@
     const note=visibleMealNote(meal.note,{completed:status==='completed'});
     const details=expanded
       ?'<div class="food-recipe-details-v572">'
-        +(items.length?(status==='completed'?preparedIngredientListMarkup(meal):'<div class="food-recipe-detail-block-v572"><strong>Zutaten</strong>'+ingredientListMarkup(items,plannedFamilyAllocationMaps().get(String(meal.id))||null,status==='planned'?meal.id:null)+'</div>'):'')
+        +(items.length?(status==='completed'?preparedIngredientListMarkup(meal):'<div class="food-recipe-detail-block-v572"><strong>'+ (linkedTwoMealPortions(meal)?'Zutaten für beide Portionen zusammen':'Zutaten') +'</strong>'+ingredientListMarkup(items,plannedFamilyAllocationMaps().get(String(meal.id))||null,status==='planned'?meal.id:null)+'</div>'):'')
         +standaloneCookingMarkup(meal)
         +(status==='completed'?'':mealPrepStorageMarkup(meal))
         +(note?'<p class="food-recipe-note-v572">'+esc(note)+'</p>':'')
@@ -6323,7 +6407,8 @@
       if(button.getAttribute('aria-pressed')==='true')return;
       button.disabled=true;
       try{await startThawing(button.dataset.foodThawStart);}
-      catch(error){alert(error?.message||'Auftaustatus konnte nicht gespeichert werden.');button.disabled=false;}
+      catch(error){alert(error?.message||'Auftaustatus konnte nicht gespeichert werden.');}
+      finally{if(button.isConnected&&!/^(Aufgetaut|Auftauen läuft)$/.test(button.getAttribute('aria-label')||''))button.disabled=false;}
     }));
     root.querySelectorAll('[data-food-edit-free-meal]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();editFreeMealModal(button.dataset.foodEditFreeMeal);}));
     root.querySelectorAll('[data-food-edit-planned-meal]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();editPlannedMealQuantitiesModal(button.dataset.foodEditPlannedMeal);}));

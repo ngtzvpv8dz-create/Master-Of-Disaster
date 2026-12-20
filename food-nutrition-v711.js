@@ -1542,11 +1542,10 @@
   // A complete read-only audit from Supabase rows, not from currently visible DOM cards.
   // There is deliberately no stock/meal mutation, no auto-confirmation and no guessed batch.
   // Recipe-library entries and future planned meals are distinct audit targets.
-  function collectNutritionAudit(data,fromDate=todayIso()){
+  function collectNutritionAudit(data,fromDate=todayIso(),plan=plannedMealAllocationState(data)){
     const buckets=[];
     const recipeMap=new Map((data.recipes||[]).map(r=>[String(r.id),r]));
     const mealMap=new Map((data.meals||[]).map(m=>[String(m.id),m]));
-    const plan=plannedMealAllocationState(data);
     const inspect=(type,row,items,context,allocations=null)=>{
       const issues=[];
       for(const item of items||[]){
@@ -2017,6 +2016,22 @@
     return Boolean(nutrition?.complete);
   }
 
+  function mealPortionsForDay(meal){
+    const eaten=number(meal?.eaten_servings);
+    return eaten!==null&&eaten>0?eaten:1;
+  }
+  function nutritionForDisplayedMeal(meal,nutrition){
+    if(!nutrition?.complete)return nutrition;
+    const portions=mealPortionsForDay(meal);
+    if(portions===1)return nutrition;
+    const scaled={...nutrition};
+    for(const key of ['kcal','protein','fat','carbs']){
+      const value=number(nutrition[key]);
+      if(value!==null)scaled[key]=value*portions;
+    }
+    return scaled;
+  }
+
   // Je Mahlzeit: dynamische Nährwerte pro Portion * an diesem Tag gegessene Portionen.
   // Für Meal Prep bleibt die zubereitete Gesamtmenge der Divisor, niemals die Tagessumme.
   function recordDailyNutrition(totals,meal,nutrition){
@@ -2025,8 +2040,7 @@
     const day=totals.get(date)||{kcal:0,protein:0,meals:0,unresolved:0};
     day.meals++;
     if(nutrition?.complete){
-      const eaten=number(meal?.eaten_servings);
-      const portions=eaten!==null&&eaten>0?eaten:1;
+      const portions=mealPortionsForDay(meal);
       day.kcal+=nutrition.kcal*portions;
       day.protein+=nutrition.protein*portions;
        if(nutrition.proteinBound&&portions>0)day.proteinBound=true;
@@ -2158,14 +2172,23 @@
     // labelled as an unpurchased product. An arbitrary typo remains an error.
     const purchaseExpectedIds=new Set();
     const plannedIds=(results[1].data||[]).filter(m=>m.status==='planned').flatMap(m=>(m.food_meal_ingredients||[]).map(i=>i.id)).filter(Boolean);
-    for(let offset=0;offset<plannedIds.length;offset+=80){
+    // The catalogue checks are independent, but cap concurrent queries.
+    const batchSize=80, concurrency=3;
+    const validateBatch=async offset=>{
       try{
         const result=await supabase.from('food_catalog_recipe_positions_v1').select('ingredient_id,resolution')
-          .eq('source_kind','meal').in('ingredient_id',plannedIds.slice(offset,offset+80));
+          .eq('source_kind','meal').in('ingredient_id',plannedIds.slice(offset,offset+batchSize));
         if(!result.error)for(const row of result.data||[]){
           if(['matched','flexible','named_product'].includes(row.resolution))purchaseExpectedIds.add(String(row.ingredient_id));
         }
       }catch(_){/* Missing validation never silently clears a warning. */}
+    };
+    for(let offset=0;offset<plannedIds.length;offset+=batchSize*concurrency){
+      const tasks=[];
+      for(let index=0;index<concurrency&&offset+index*batchSize<plannedIds.length;index++){
+        tasks.push(validateBatch(offset+index*batchSize));
+      }
+      await Promise.all(tasks);
     }
     const projections=results[6]?.data?.projections||{};
     const meals=(results[1].data||[]).map(meal=>({...meal,food_meal_ingredients:(meal.food_meal_ingredients||[]).map(item=>{
@@ -2269,7 +2292,6 @@
       const dailyTotals=new Map();
       const todayWarnings=[];
       const unresolvedTargets=[];
-      const globalAudit=collectNutritionAudit(data);
       const nutritionByMeal=new Map();
       // Calculate every meal on a displayed day, even if the corresponding card
       // is collapsed or not mounted. Do not recalculate months of unseen history.
@@ -2305,7 +2327,7 @@
         }
         if(String(meal.meal_date)===todayIso()&&!n?.complete)
           unresolvedTargets.push({type:'meal',id:String(meal.id),title:String(meal.title||'Mahlzeit')});
-        if(patchMeta(card,n))dynamicMeals++;
+        if(patchMeta(card,nutritionForDisplayedMeal(meal,n)))dynamicMeals++;
         else unresolvedMeals.push({id:meal.id,title:meal.title,missing:n?.missing||[]});
       });
 
@@ -2326,8 +2348,15 @@
 
       ensureDailyTotalStyle();
       patchNutritionAlarm(root,todayWarnings);
-      patchNutritionAudit(root,globalAudit);
       patchDailyTotals(root,dailyTotals,unresolvedTargets);
+
+      // Give the browser a frame to show the totals before auditing the full
+      // recipe catalogue. Do not patch an audit panel replaced in the meantime.
+      const auditPanel=root.querySelector('[data-food-nutrition-audit]');
+      await new Promise(resolve=>setTimeout(resolve,32));
+      const globalAudit=collectNutritionAudit(data,todayIso(),planState);
+      if(auditPanel&&root.querySelector('[data-food-nutrition-audit]')===auditPanel)
+        patchNutritionAudit(root,globalAudit);
       lastStatus={
         todayUnresolvedTargets:unresolvedTargets,
         dayTotals:[...dailyTotals].map(([date,day])=>({date,...day})),
