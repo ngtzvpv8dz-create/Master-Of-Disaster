@@ -419,7 +419,18 @@
   const SHOPPING_DATE_OVERRIDES={'2026-10-03':'2026-10-02','2026-10-17':'2026-10-16','2026-10-31':'2026-10-30','2026-11-07':'2026-11-06'};
   const SHOPPING_OVERDUE_LOOKBACK_DAYS=7;
   const recentPlanningStartIso=()=>plusDays(todayIso(),-SHOPPING_OVERDUE_LOOKBACK_DAYS);
+  // V975: user-selected, one-time holiday shopping window; no recurring rule changes.
+  const christmasShopping2026=extraDays=>todayIso()>='2026-12-22'&&todayIso()<='2026-12-28'
+    &&(extraDays||[]).some(row=>row.shopping_date==='2026-12-22'&&String(row.note||'').includes('[weihnachtseinkauf-2026]'));
+  const christmasPurchaseDate=(date,mealType,extraDays,freshWindow=null)=>{
+    if(!christmasShopping2026(extraDays)||date<'2026-12-22'||date>'2026-12-28'
+      ||(date==='2026-12-22'&&mealType!=='dinner')||(date==='2026-12-28'&&mealType==='dinner'))return null;
+    return freshWindow&&date>='2026-12-24'&&plusDays(date,-freshWindow)>'2026-12-22'
+      ?'2026-12-24':'2026-12-22';
+  };
   const regularShoppingDate=(iso,mealType='',extraDays=[])=>{
+    const special=christmasPurchaseDate(iso,mealType,extraDays);
+    if(special)return special;
     // Holiday advance: Friday breakfast precedes the Friday morning trip; later meals follow it.
     if(iso==='2026-10-30'&&mealType!=='breakfast')return '2026-10-30';
     // A specifically rescheduled shopping day must win over the normal
@@ -887,7 +898,7 @@
       prepChecks:()=>safeQuery('Zubereitungs-Checkliste',loadPrepChecks(supabase),LONG_REQUEST_TIMEOUT_MS),
       preferences:()=>safeQuery('Zutatenvorlieben',supabase.from('food_ingredient_preferences').select('id,ingredient_name,preference,note').eq('is_current_selection',true).order('ingredient_name'),LONG_REQUEST_TIMEOUT_MS),
       ingredientIdentities:()=>safeQuery('Zutatenstamm-Zuordnungen',loadIngredientIdentities(supabase,user.id),LONG_REQUEST_TIMEOUT_MS),
-      extraShoppingDays:()=>safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date')),
+      extraShoppingDays:()=>safeQuery('Zusätzliche Einkaufstage',supabase.from('shopping_extra_days').select('shopping_date,first_meal,note').eq('user_id',user.id).gte('shopping_date',plusDays(todayIso(),-7)).lte('shopping_date',planningHorizonIso()).order('shopping_date')),
       onionPlan:()=>safeQuery('Gewogene Zwiebel-Einzelstücke',supabase.rpc('food_onion_piece_plan_v967'),LONG_REQUEST_TIMEOUT_MS),
     };
     const requests=sourceRequests;
@@ -3980,8 +3991,9 @@
     const realInventory=(data.inventory||[]).filter(row=>row.is_active!==false);
     const inventoryByIdForShopping=new Map((data.inventory||[]).map(stock=>[stock.id,stock]));
     const productsByInventoryId=new Map((data.products||[]).filter(product=>product.active!==false&&product.inventory_id).map(product=>[product.inventory_id,product]));
+    const holidayShopping=christmasShopping2026(data.extraShoppingDays);
     data.meals
-      .filter(meal=>meal.meal_date>=todayIso()&&meal.meal_date<=planningHorizonIso()&&normalizedStatus(meal.status)==='planned')
+      .filter(meal=>meal.meal_date>=todayIso()&&(meal.meal_date<=planningHorizonIso()||(holidayShopping&&meal.meal_date<='2026-12-28'))&&normalizedStatus(meal.status)==='planned')
       .forEach(meal=>(meal.ingredients||[]).forEach(item=>{
         if((meal.leftover_id||meal.source_meal_id)&&item.eaten_only_extra!==true)return;
         const name=ingredientName(item);
@@ -4089,7 +4101,7 @@
         if(matches.length&&matches.every(row=>row.shopping_excluded===true&&!row.pending_weighing))continue;
         const buyFrom=regularShoppingDate(need.date,need.mealType,data.extraShoppingDays);
         gaps.push({label:need.name,unit:'Packung',missing:1,required:1,available:0,currentAvailable:0,
-          inventory_id:null,buyFrom:buyFrom<todayIso()?todayIso():buyFrom,shortageDate:need.date,
+          inventory_id:null,buyFrom:buyFrom<todayIso()&&!christmasPurchaseDate(need.date,need.mealType,data.extraShoppingDays)?todayIso():buyFrom,shortageDate:need.date,
           uses:[],presenceOnly:true,stockUnverified:matches.some(row=>row.pending_weighing===true)});
       }
     }
@@ -4304,10 +4316,11 @@
         // before consumption is also valid (e.g. Wed morning snack shop).
         // Preserve the agreed Wednesday/Saturday slots. A fresh-produce recipe
         // outside the slot's window is flagged, not silently assigned an extra shopping trip.
-        const scheduledBuyFrom=isFreshProduce?routineBuyFrom:(freshBuyFrom&&routineBuyFrom<freshBuyFrom?freshBuyFrom:routineBuyFrom);
+        const specialBuyFrom=christmasPurchaseDate(use.date,use.mealType,data.extraShoppingDays,shortFreshWindowDays);
+        const scheduledBuyFrom=specialBuyFrom||(isFreshProduce?routineBuyFrom:(freshBuyFrom&&routineBuyFrom<freshBuyFrom?freshBuyFrom:routineBuyFrom));
         const gapIdentity={inventory_id:stockInfo.family?null:(need.inventory_id||stock?.id||null),label:stockInfo.family?need.label:(stock?.name||need.label),unit:need.unit};
         const preserveExistingKey=plannedCartKeys.size>0&&plannedCartKeys.has(shoppingGapKey({...gapIdentity,buyFrom:scheduledBuyFrom}));
-        const buyFrom=scheduledBuyFrom<todayIso()&&!preserveExistingKey?todayIso():scheduledBuyFrom;
+        const buyFrom=scheduledBuyFrom<todayIso()&&!preserveExistingKey&&!specialBuyFrom?todayIso():scheduledBuyFrom;
         const current=windows.get(buyFrom)||{buyFrom,required:0,uses:[],shortageDate:use.date};
         current.required+=use.quantity;
         current.uses.push(use);
@@ -6937,7 +6950,8 @@
       plannedShoppingUses,
       plannedIngredientUses,
       stockReviews,
-      extraShoppingDays:(data.extraShoppingDays||[]).map(row=>({...row})),
+      christmasShopping2026:christmasShopping2026(data.extraShoppingDays),
+      extraShoppingDays:(data.extraShoppingDays||[]).map(({shopping_date,first_meal})=>({shopping_date,first_meal})),
       mealPlanVerified:sourceIsReal('meals'),
       gaps:gaps.map(item=>({...item,canonicalLabel:((state?.ingredientIdentities||[]).length||canonicalIngredientName({name:item.label,inventory_id:item.inventory_id})!==item.label)?canonicalIngredientName({name:item.label,inventory_id:item.inventory_id}):null,uses:Array.isArray(item.uses)?item.uses.map(use=>({...use})):[]})),
       manualFood:manualFood.map(item=>({...item})),

@@ -48,3 +48,15 @@ test('client reads the calendar plans, but the shopping filter keeps its own cut
   assert.match(code, /meal\.meal_date<=horizon/);
   assert.match(code, /<h3>Geplant bis '\+esc\(fmtDate\(horizon\)\)/);
 });
+
+test('Christmas opt-in advances all three dinners, but keeps normal dates for other users', () => {
+  const seg=code.slice(code.indexOf('  const SHOPPING_DATE_OVERRIDES='),code.indexOf('  // V820:'));
+  const r=new Function('todayIso','plusDays',seg+';return {regularShoppingDate,christmasPurchaseDate};')(
+    ()=>'2026-12-22',(iso,n)=>new Date(Date.parse(iso)+n*86400000).toISOString().slice(0,10));
+  const optIn=[{shopping_date:'2026-12-22',first_meal:'dinner',note:'[weihnachtseinkauf-2026]'}];
+  for(const date of ['2026-12-23','2026-12-24','2026-12-25','2026-12-26','2026-12-27'])
+    assert.equal(r.regularShoppingDate(date,'dinner',optIn),'2026-12-22');
+  assert.equal(r.regularShoppingDate('2026-12-26','dinner',[]),'2026-12-26');
+  assert.equal(r.christmasPurchaseDate('2026-12-26','dinner',optIn,2),'2026-12-24');
+  assert.equal(r.christmasPurchaseDate('2026-12-30','dinner',optIn),null);
+});

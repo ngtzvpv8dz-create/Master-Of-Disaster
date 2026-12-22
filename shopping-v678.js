@@ -570,6 +570,7 @@
   function buildRows(){
     const rows=[];
     const food=state.food||{gaps:[],manualFood:[],cartKeys:[],inventory:[]};
+    const scheduledDate=iso=>food.christmasShopping2026&&['2026-12-23','2026-12-26'].includes(String(iso||'').slice(0,10))?'2026-12-22':effectiveShoppingDate(iso);
     const cartSet=new Set((food.cartKeys||[]).map(String));
     const inventory=(food.inventory||[]).filter(item=>item.is_active!==false);
     const inventoryByName=new Map(inventory.map(item=>[normalizedIngredient(item.name,item.unit),item]));
@@ -581,7 +582,7 @@
       const key=foodGapKey(item);
       if(pendingCheckoutKeys.has(key)||purchasedSubstitutionKeys.has(key))return;
       const inCart=cartSet.has(key);
-      const shoppingDate=effectiveShoppingDate(item.buyFrom);
+      const shoppingDate=scheduledDate(item.buyFrom);
       const delayed=Boolean(shoppingDate&&shoppingDate>todayIso());
       const stockName=item.garlic?item.purchaseName:item.label;
       const skyrPack=skyrPackPurchasePlan(item);
@@ -694,14 +695,14 @@
       // window. Preserve deliberate cart choices, extras and all manual rows.
       if(/^food-(?:plan|plan-adjustment|verified)$/.test(String(item.source||''))
         &&item.status!=='cart'&&item.status!=='extra'){
-        const plannedDate=effectiveShoppingDate(item.needed_by)||todayIso();
+        const plannedDate=scheduledDate(item.needed_by)||todayIso();
         const label=shoppingFamilyLabel(item.label||'');
         const stillNeeded=(food.gaps||[]).some(gap=>
           shoppingFamilyLabel(gap.label||'')===label
-          &&(effectiveShoppingDate(gap.buyFrom)||todayIso())===plannedDate);
+          &&(scheduledDate(gap.buyFrom)||todayIso())===plannedDate);
         if(!stillNeeded)return;
       }
-      const shoppingDate=effectiveShoppingDate(item.needed_by);
+      const shoppingDate=scheduledDate(item.needed_by);
       const section=item.status==='cart'?'cart':item.source==='food-stockup'?'stockup':item.status==='extra'?'extra'
         :shoppingDate&&shoppingDate>todayIso()?'later':'now';
       const quantity=item.quantity!==null&&item.quantity!==undefined?fmtQty(item.quantity,item.unit||''):'';
@@ -1389,7 +1390,7 @@
     if(!iso)return 'Ohne festen Einkaufstag';
     try{
       const text=new Intl.DateTimeFormat('de-DE',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Berlin'}).format(new Date(String(iso).slice(0,10)+'T12:00:00'));
-      return 'Kaufen am '+text;
+      return 'Kaufen am '+text+(state.food?.christmasShopping2026&&iso==='2026-12-24'?' · vormittags':'');
     }catch(_){return 'Kaufen am '+String(iso);}
   }
 
@@ -1950,6 +1951,7 @@
       :'';
 
     return '<div class="shopping-hero-v643"><div><span>SHOPPING CONTROL</span><h2>EINKAUFSLISTE</h2></div></div>'
+        +(state.food?.christmasShopping2026?'<div class="shopping-warning-v643"><strong>Sonderfall wegen Feiertagen</strong><span>Di., 22.12. vor dem Abendessen · Do., 24.12. vormittags nur Frisches oder Fehlendes · Mi. und Sa. entfallen · nächster Einkauf Mo., 28.12.</span></div>':'')
       +'<div class="shopping-summary-v643"><div><strong>'+now.length+'</strong><span>Einkaufen</span></div><div><strong>'+later.length+'</strong><span>Später</span></div><div><strong>'+cart.length+'</strong><span>Im Wagen</span></div><div><strong>'+reviewCount+'</strong><span>Prüfen</span></div></div>'
       +warning
       +overdueFoodWarningMarkup()
