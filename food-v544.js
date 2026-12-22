@@ -3991,9 +3991,9 @@
     const realInventory=(data.inventory||[]).filter(row=>row.is_active!==false);
     const inventoryByIdForShopping=new Map((data.inventory||[]).map(stock=>[stock.id,stock]));
     const productsByInventoryId=new Map((data.products||[]).filter(product=>product.active!==false&&product.inventory_id).map(product=>[product.inventory_id,product]));
-    const demandHorizon=christmasShopping2026(data.extraShoppingDays)?[planningHorizonIso(),'2026-12-28'].sort().at(-1):planningHorizonIso();
+    const holidayShopping=christmasShopping2026(data.extraShoppingDays);
     data.meals
-      .filter(meal=>meal.meal_date>=todayIso()&&meal.meal_date<=demandHorizon&&normalizedStatus(meal.status)==='planned')
+      .filter(meal=>meal.meal_date>=todayIso()&&(meal.meal_date<=planningHorizonIso()||(holidayShopping&&meal.meal_date<='2026-12-28'))&&normalizedStatus(meal.status)==='planned')
       .forEach(meal=>(meal.ingredients||[]).forEach(item=>{
         if((meal.leftover_id||meal.source_meal_id)&&item.eaten_only_extra!==true)return;
         const name=ingredientName(item);
