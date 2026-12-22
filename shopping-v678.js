@@ -38,10 +38,9 @@
     return d.toISOString().slice(0,10);
   };
   // Feiertage Niedersachsen/Bremen: tatsächlichen Einkaufstag bestimmen, ohne Datenbankbuchung.
-  const effectiveShoppingDate=(iso,christmasOverride=false)=>{
+  const effectiveShoppingDate=iso=>{
     const value=String(iso||'').slice(0,10);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return value;
-    if(christmasOverride&&['2026-12-23','2026-12-26'].includes(value))return '2026-12-22';
     const year=Number(value.slice(0,4));
     const a=year%19,b=Math.floor(year/100),cc=year%100,d=Math.floor(b/4),e=b%4,
       ff=Math.floor((b+8)/25),g=Math.floor((b-ff+1)/3),h=(19*a+b-d-g+15)%30,
@@ -571,6 +570,7 @@
   function buildRows(){
     const rows=[];
     const food=state.food||{gaps:[],manualFood:[],cartKeys:[],inventory:[]};
+    const scheduledDate=iso=>food.christmasShopping2026&&['2026-12-23','2026-12-26'].includes(String(iso||'').slice(0,10))?'2026-12-22':effectiveShoppingDate(iso);
     const cartSet=new Set((food.cartKeys||[]).map(String));
     const inventory=(food.inventory||[]).filter(item=>item.is_active!==false);
     const inventoryByName=new Map(inventory.map(item=>[normalizedIngredient(item.name,item.unit),item]));
@@ -582,7 +582,7 @@
       const key=foodGapKey(item);
       if(pendingCheckoutKeys.has(key)||purchasedSubstitutionKeys.has(key))return;
       const inCart=cartSet.has(key);
-      const shoppingDate=effectiveShoppingDate(item.buyFrom,food.christmasShopping2026);
+      const shoppingDate=scheduledDate(item.buyFrom);
       const delayed=Boolean(shoppingDate&&shoppingDate>todayIso());
       const stockName=item.garlic?item.purchaseName:item.label;
       const skyrPack=skyrPackPurchasePlan(item);
@@ -695,14 +695,14 @@
       // window. Preserve deliberate cart choices, extras and all manual rows.
       if(/^food-(?:plan|plan-adjustment|verified)$/.test(String(item.source||''))
         &&item.status!=='cart'&&item.status!=='extra'){
-        const plannedDate=effectiveShoppingDate(item.needed_by,food.christmasShopping2026)||todayIso();
+        const plannedDate=scheduledDate(item.needed_by)||todayIso();
         const label=shoppingFamilyLabel(item.label||'');
         const stillNeeded=(food.gaps||[]).some(gap=>
           shoppingFamilyLabel(gap.label||'')===label
-          &&(effectiveShoppingDate(gap.buyFrom,food.christmasShopping2026)||todayIso())===plannedDate);
+          &&(scheduledDate(gap.buyFrom)||todayIso())===plannedDate);
         if(!stillNeeded)return;
       }
-      const shoppingDate=effectiveShoppingDate(item.needed_by,food.christmasShopping2026);
+      const shoppingDate=scheduledDate(item.needed_by);
       const section=item.status==='cart'?'cart':item.source==='food-stockup'?'stockup':item.status==='extra'?'extra'
         :shoppingDate&&shoppingDate>todayIso()?'later':'now';
       const quantity=item.quantity!==null&&item.quantity!==undefined?fmtQty(item.quantity,item.unit||''):'';
@@ -856,7 +856,7 @@
         if(food.mealPlanVerified===true&&row.general?.source==='food-stockup'&&row.section==='now'
           &&String(row.general.needed_by||'')<todayIso()){
           const gaps=(food.gaps||[]).filter(gap=>shoppingFamily(shoppingFamilyLabel(gap.label))===family);
-          const dates=gaps.map(gap=>effectiveShoppingDate(gap.buyFrom,food.christmasShopping2026)).filter(Boolean).sort();
+          const dates=gaps.map(gap=>effectiveShoppingDate(gap.buyFrom)).filter(Boolean).sort();
           if(dates.length&&dates[0]>todayIso()){
             row.section='later';
             row.buyFrom=dates[0];
@@ -920,7 +920,7 @@
     const reserveFamilies=new Set([...stockStable,'milk_15','chicken_breast','lean_beef_mince','turkey_breast']);
     const reserves=new Map();
     for(const gap of food.gaps||[]){
-      const key=foodGapKey(gap),date=effectiveShoppingDate(gap.buyFrom,food.christmasShopping2026);
+      const key=foodGapKey(gap),date=effectiveShoppingDate(gap.buyFrom);
       if(cartSet.has(key)||pendingCheckoutKeys.has(key)||purchasedSubstitutionKeys.has(key)||!date||date<=todayIso()||gap.stockUnverified)continue;
       const family=shoppingFamily(shoppingFamilyLabel(gap.label)),q=Number(gap.missing),unit=String(gap.unit||'');
       if(!family||!unit||!(q>0))continue;
@@ -961,7 +961,7 @@
       const capacity=family?providerCapacity(row,family):null;
       return {row,family,capacity,remaining:capacity?.amount||0,
         unit:capacity?.unit||'',estimated:capacity?.estimated||false,
-        shopDate:row.general?.source==='food-stockup'&&row.general?.return_status==='extra'&&row.inCart?todayIso():(row.buyFrom||effectiveShoppingDate(row.general?.needed_by,food.christmasShopping2026)||todayIso())};
+        shopDate:row.general?.source==='food-stockup'&&row.general?.return_status==='extra'&&row.inCart?todayIso():(row.buyFrom||effectiveShoppingDate(row.general?.needed_by)||todayIso())};
     });
     const dayDifference=(a,b)=>{
       const left=Date.parse(String(a)+'T12:00:00Z');
