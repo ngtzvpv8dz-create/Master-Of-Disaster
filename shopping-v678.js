@@ -41,6 +41,7 @@
   const effectiveShoppingDate=iso=>{
     const value=String(iso||'').slice(0,10);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return value;
+    if(state.food?.christmasShopping2026&&['2026-12-23','2026-12-26'].includes(value))return '2026-12-22';
     const year=Number(value.slice(0,4));
     const a=year%19,b=Math.floor(year/100),cc=year%100,d=Math.floor(b/4),e=b%4,
       ff=Math.floor((b+8)/25),g=Math.floor((b-ff+1)/3),h=(19*a+b-d-g+15)%30,
@@ -1389,7 +1390,7 @@
     if(!iso)return 'Ohne festen Einkaufstag';
     try{
       const text=new Intl.DateTimeFormat('de-DE',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Berlin'}).format(new Date(String(iso).slice(0,10)+'T12:00:00'));
-      return 'Kaufen am '+text;
+      return 'Kaufen am '+text+(state.food?.christmasShopping2026&&iso==='2026-12-24'?' · vormittags':'');
     }catch(_){return 'Kaufen am '+String(iso);}
   }
 
@@ -1950,6 +1951,7 @@
       :'';
 
     return '<div class="shopping-hero-v643"><div><span>SHOPPING CONTROL</span><h2>EINKAUFSLISTE</h2></div></div>'
+        +(state.food?.christmasShopping2026?'<div class="shopping-warning-v643"><strong>Sonderfall wegen Feiertagen</strong><span>Di., 22.12. vor dem Abendessen · Do., 24.12. vormittags nur Frisches oder Fehlendes · Mi. und Sa. entfallen · nächster Einkauf Mo., 28.12.</span></div>':'')
       +'<div class="shopping-summary-v643"><div><strong>'+now.length+'</strong><span>Einkaufen</span></div><div><strong>'+later.length+'</strong><span>Später</span></div><div><strong>'+cart.length+'</strong><span>Im Wagen</span></div><div><strong>'+reviewCount+'</strong><span>Prüfen</span></div></div>'
       +warning
       +overdueFoodWarningMarkup()
