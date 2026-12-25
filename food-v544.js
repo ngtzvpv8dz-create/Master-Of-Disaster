@@ -2789,6 +2789,7 @@
     };
     past.forEach(meal=>groupFor(meal.meal_date).meals.push(meal));
     extras.forEach(extra=>groupFor(extra.consumption_date).extras.push(extra));
+    (data.intakes||[]).filter(row=>row.confirmed_at&&row.intake_date>=CREATINE_ALTERNATION_START&&row.intake_date<todayIso()).forEach(row=>groupFor(row.intake_date));
     const groups=[...byDate.values()].sort((a,b)=>b.date.localeCompare(a.date));
     groups.forEach(group=>group.meals.sort((a,b)=>(a.sort_order||0)-(b.sort_order||0)));
     return '<div class="food-section-head-v544"><div><span>HISTORY</span><h3>Vergangene Tage</h3></div><small>'+

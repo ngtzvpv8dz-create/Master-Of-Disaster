@@ -22,10 +22,14 @@ function isolatedHistory(){
     num:x=>x===null||x===undefined?null:Number(x),
     esc:x=>String(x??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),
     mealCard:meal=>'<article class="meal">'+String(meal.title)+'</article>',
+    state:{intakes:[],inventory:[],products:[]},
     expandedHistoryDays:new Set()
   };
   vm.createContext(ctx);
-  vm.runInContext(food.slice(from,to)+'\nthis.historyView=historyView;',ctx);
+  const creatineFrom=food.indexOf('  const CREATINE_ALTERNATION_START=');
+  const creatineTo=food.indexOf('  async function confirmCreatineIntake(',creatineFrom);
+  assert.ok(creatineFrom>=0&&creatineTo>creatineFrom);
+  vm.runInContext(food.slice(creatineFrom,creatineTo)+food.slice(from,to)+'\nthis.historyView=historyView;',ctx);
   return ctx;
 }
 
@@ -76,4 +80,17 @@ test('Extras are cloud-sourced and paginated rather than inferred from meal assi
   assert.match(food,/extras:\(\)=>safeQuery\('Zusatzverzehr-Historie'/);
   assert.match(loader,/food-v544\.js\?v=\d+-/);
   assert.match(css,/food-history-extra-v887/);
+});
+
+test('Confirmed creatine is visible on its actual date without a breakfast or meal',()=>{
+  const ctx=isolatedHistory();
+  ctx.todayIso=()=> '2026-12-26';
+  ctx.expandedHistoryDays.add('2026-12-25');
+  ctx.state.intakes=[{intake_date:'2026-12-25',confirmed_at:'then',supplement_code:'esn_creatine_gummies',
+    inventory_name:'Gummies Mango',quantity_g:20,nutrition_snapshot:{energy_kcal:331,protein_g:5.3}}];
+  const html=ctx.historyView({meals:[],extras:[],intakes:ctx.state.intakes});
+  assert.match(html,/data-food-history-day="2026-12-25" open/);
+  assert.match(html,/4 Gummies · Gummies Mango · 20 g gebucht/);
+  assert.match(html,/Eingenommen/);
+  assert.doesNotMatch(html,/data-food-creatine-confirm/);
 });
