@@ -889,8 +889,8 @@
       shopping:()=>safeQuery('Einkauf',supabase.from('food_shopping_items').select('id,label,quantity,unit,checked,created_at').order('created_at')),
       cart:()=>safeQuery('Einkaufswagen',supabase.from('food_shopping_cart_state').select('id,shopping_key,added_at').order('added_at')),
       leftovers:()=>safeQuery('Restportionen',supabase.from('food_leftovers').select('id,recipe_id,source_meal_id,available_servings,original_servings,status,note,created_at,food_recipes(title,meal_type)').eq('status','available').gt('available_servings',0).order('created_at',{ascending:false})),
-      products:()=>safeQuery('Produktstamm',supabase.from('shopping_products').select('id,inventory_id,category,brand,product_name,variant,barcode,active,package_quantity,package_unit,product_data')),
-      intakes:()=>safeQuery('Kreatin-Einnahmen',supabase.from('food_creatine_intakes').select('id,intake_date,inventory_id,inventory_name,variant_label,quantity_g,creatine_g,confirmed_at').gte('intake_date',plusDays(todayIso(),-180)).lte('intake_date',planningHorizonIso()).order('intake_date',{ascending:false})),
+      products:()=>safeQuery('Produktstamm',supabase.from('shopping_products').select('id,inventory_id,category,brand,product_name,variant,barcode,active,package_quantity,package_unit,product_data,nutrition_per_100')),
+      intakes:()=>safeQuery('Kreatin-Einnahmen',supabase.from('food_creatine_intakes').select('id,intake_date,supplement_code,inventory_id,inventory_name,variant_label,quantity_g,creatine_g,nutrition_snapshot,confirmed_at').gte('intake_date',plusDays(todayIso(),-180)).lte('intake_date',planningHorizonIso()).order('intake_date',{ascending:false})),
       freezer:()=>safeQuery('Gefrierportionen',supabase.from('food_freezer_portions').select('id,inventory_id,product_id,source_lot_id,frozen_lot_id,meal_ingredient_id,quantity,unit,status,needed_on,label,note,origin_lot_snapshot,frozen_at,thaw_started_at,thawed_at').neq('status','cancelled').order('needed_on',{ascending:true,nullsFirst:false})),
       mealPrepFreezer:()=>safeQuery('TK-Meal-Prep',supabase.from('food_mealprep_freezer_portions').select('id,leftover_id,meal_id,servings,status,frozen_on,needed_on,thaw_started_at,thawed_at,note,created_at').in('status',['frozen','thawing','thawed']).order('needed_on',{ascending:true,nullsFirst:false})),
       pendingCheckout:()=>safeQuery('Offene Einkaufsbuchungen',supabase.from('shopping_checkout_items').select('id,label,inventory_id,product_id,quantity,unit,checkout_id,best_before_date,inventory_applied_at,shopping_checkouts!inner(status)').is('inventory_applied_at',null).eq('shopping_checkouts.status','review').gte('created_at',plusDays(todayIso(),-3))),
@@ -2434,67 +2434,108 @@
     return portionLabel(eaten);
   }
 
-  // V772: Einnahme und Vorratsbuchung sind von Rezept und Mahlzeiten-Abschluss unabhängig.
-  function creatineStockChoices(){
-    return (state?.inventory||[]).filter(item=>
-      item.is_active!==false &&
-      Number(item.quantity)>=4 &&
-      String(item.unit||'').toLowerCase()==='g' &&
-      /^esn .* (?:creatine|kreatin).*sticks/i.test(String(item.name||''))
-    ).sort((a,b)=>
-      (Number(Boolean(b.opened))-Number(Boolean(a.opened))) ||
-      String(a.name||'').localeCompare(String(b.name||''),'de')
-    );
+  // V976: verified ESN forms, independent daily plan and one confirmation.
+  const CREATINE_ALTERNATION_START='2026-12-25';
+  function creatineProfile(item){
+    const name=String(item?.name||'').trim().toLowerCase();
+    if(name==='creatine gummies mango')return {code:'esn_creatine_gummies',portion:20,label:'4 Gummies',variant:'Gummies Mango'};
+    if(name==='ultrapure creatine fresh cherry pulver')return {code:'esn_creatine_powder',portion:4,label:'2 Messlöffel (4 g)',variant:'Pulver Fresh Cherry'};
+    if(/^esn .* (?:creatine|kreatin).*sticks/i.test(name))return {code:'esn_creatine_stick',portion:4,label:'1 Stick',variant:item.variant_label||item.name};
+    return null;
+  }
+
+  function creatineStockChoices(date){
+    return (state?.inventory||[]).map(item=>{
+      const profile=creatineProfile(item);
+      return profile?{...item,...profile}:null;
+    }).filter(item=>item&&item.is_active!==false&&
+      Number(item.quantity)>=item.portion&&String(item.unit||'').trim().toLowerCase()==='g'&&
+      (date>=CREATINE_ALTERNATION_START||item.code==='esn_creatine_stick')
+    ).sort((a,b)=>(Number(Boolean(b.opened))-Number(Boolean(a.opened)))||
+      String(a.name||'').localeCompare(String(b.name||''),'de'));
+  }
+  function creatinePreferredStock(date,choices){
+    if(date<CREATINE_ALTERNATION_START)return choices[0]||null;
+    const preferred=day=>{
+      const offset=Math.round((Date.parse(day+'T00:00:00Z')-Date.parse(CREATINE_ALTERNATION_START+'T00:00:00Z'))/86400000);
+      return offset%2===0?'esn_creatine_gummies':'esn_creatine_powder';
+    };
+    const pool=choices.map(item=>({...item,remaining:Number(item.quantity)}));
+    const pick=day=>{
+      const available=pool.filter(item=>item.remaining>=item.portion);
+      return available.find(item=>item.code===preferred(day))||
+        available.find(item=>item.code!=='esn_creatine_stick')||available[0]||null;
+    };
+    // Future recommendations are projections, never actual stock deductions.
+    for(let day=todayIso();day<date;day=plusDays(day,1)){
+      if((state?.intakes||[]).some(row=>row.intake_date===day&&row.confirmed_at))continue;
+      const selected=pick(day);
+      if(selected)selected.remaining-=selected.portion;
+    }
+    const selected=pick(date);
+    return selected?choices.find(item=>item.id===selected.id)||null:null;
+  }
+  function creatineNutritionDescription(per100,grams){
+    if(!per100||!Number.isFinite(Number(grams)))return '';
+    const kcal=per100.energy_kcal??per100.calories_kcal,protein=per100.protein_g;
+    if(kcal==null||protein==null)return '';
+    const format=value=>Number(value).toLocaleString('de-DE',{maximumFractionDigits:2});
+    return ' · '+format(Number(kcal)*Number(grams)/100)+' kcal · '+format(Number(protein)*Number(grams)/100)+' g Protein';
+  }
+  function creatineStockNutrition(stock){
+    if(stock?.code!=='esn_creatine_gummies')return '';
+    const product=(state?.products||[]).find(p=>String(p.inventory_id)===String(stock.id)&&p.active!==false&&Number(p.product_data?.gummies_per_serving)===4);
+    return creatineNutritionDescription(product?.nutrition_per_100,stock.portion);
   }
 
   function dailyCreatineReminderMarkup(meal){
     const date=String(meal?.meal_date||'');
     if(String(meal?.meal_type||'')!=='breakfast'||date<'2026-10-10')return '';
-
-    const choices=creatineStockChoices();
-    const first=choices[0]||null;
-    const variant=first?.variant_label||'ESN';
-    const manuallyBooked=date==='2026-10-10';
-    const intake=(state?.intakes||[]).find(row=>row.intake_date===date && row.confirmed_at);
-    const main=(text,description)=>'<div class="food-creatine-main-v773"><strong>'+esc(text)+'</strong><span>'+esc(description)+'</span></div>';
-
-    // 10.10.: Bereits genommen, Bestand manuell korrigiert. Nicht doppelt buchen.
-    if(manuallyBooked){
-      return '<div class="food-creatine-reminder-v768 is-confirmed-v772" role="status">'
-        +main('💪 Kreatin','1 Stick · '+variant+' · am 10.10. manuell berücksichtigt')
-        +'<span class="food-creatine-done-v773">✓ Eingenommen</span>'
-        +'<small class="food-creatine-status-v773">Manuell erfasst · keine weitere Abbuchung</small>'
-        +'</div>';
+    const intake=(state?.intakes||[]).find(row=>row.intake_date===date&&row.confirmed_at);
+    const main=(title,description)=>'<div class="food-creatine-main-v773"><strong>'+esc(title)+'</strong><span>'+esc(description)+'</span></div>';
+    if(date==='2026-10-10'){
+      return '<div class="food-creatine-reminder-v768 is-confirmed-v772" role="status">'+
+        main('💪 Kreatin','1 Stick · am 10.10. manuell berücksichtigt')+
+        '<span class="food-creatine-done-v773">✓ Eingenommen</span>'+
+        '<small class="food-creatine-status-v773">Manuell erfasst · keine weitere Abbuchung</small></div>';
     }
-
     if(intake){
+      const label=intake.supplement_code==='esn_creatine_gummies'?'4 Gummies':
+        intake.supplement_code==='esn_creatine_powder'?'2 Messlöffel':'1 Stick';
       const selected=String(intake.variant_label||intake.inventory_name||'ESN').trim();
-      return '<div class="food-creatine-reminder-v768 is-confirmed-v772" role="status">'
-        +main('💪 Kreatin','1 Stick · '+selected+' · 4 g gebucht')
-        +'<span class="food-creatine-done-v773">✓ Eingenommen</span>'
-        +'</div>';
+      return '<div class="food-creatine-reminder-v768 is-confirmed-v772" role="status">'+
+        main('💪 Kreatin',label+' · '+selected+' · '+intake.quantity_g+' g gebucht'+
+          creatineNutritionDescription(intake.nutrition_snapshot,intake.quantity_g))+
+        '<span class="food-creatine-done-v773">✓ Eingenommen</span></div>';
     }
-
-    const ready=sourceState.intakes==='cloud'&&sourceState.inventory==='cloud';
+    const choices=creatineStockChoices(date),first=creatinePreferredStock(date,choices);
+    const ready=sourceState.intakes==='cloud'&&sourceState.inventory==='cloud'&&sourceState.products==='cloud';
     const reached=date<=todayIso();
     const selection=ready&&reached&&choices.length>1
-      ?'<label class="food-creatine-choose-v772">Sorte <select data-food-creatine-choice>'
-        +choices.map(stock=>'<option value="'+esc(stock.id)+'">'+esc((stock.variant_label||stock.name)+' · '+Math.floor(Number(stock.quantity)/4)+' Sticks')+'</option>').join('')
-        +'</select></label>'
+      ?'<label class="food-creatine-choose-v772">Sorte <select data-food-creatine-choice>'+
+        choices.map(stock=>'<option value="'+esc(stock.id)+'"'+(stock.id===first?.id?' selected':'')+'>'+
+          esc(stock.label+' · '+stock.variant+' · '+Math.floor(Number(stock.quantity)/stock.portion)+' Portionen')+'</option>').join('')+
+        '</select></label>'
       :'';
     const action=ready&&reached&&first
-      ?'<button type="button" class="food-creatine-confirm-v772" data-food-creatine-confirm="'+esc(date)+'" data-food-creatine-inventory="'+esc(first.id)+'" title="Nur nach Einnahme bestätigen: 4 g aus Vorrat buchen">Einnehmen</button>'
+      ?'<button type="button" class="food-creatine-confirm-v772" data-food-creatine-confirm="'+esc(date)+
+        '" data-food-creatine-inventory="'+esc(first.id)+'" title="Nur nach tatsächlicher Einnahme bestätigen">Einnehmen</button>'
       :'<span class="food-creatine-pending-v773">'+esc(!ready?'Cloud prüfen':!reached?'Noch nicht fällig':'Vorrat leer')+'</span>';
+    return '<div class="food-creatine-reminder-v768" role="note">'+
+      main('💪 Kreatin',first?first.label+' · '+first.variant+creatineStockNutrition(first):'Keine volle Tagesportion auf Vorrat')+
+      action+selection+'</div>';
+  }
 
-    return '<div class="food-creatine-reminder-v768" role="note">'
-      +main('💪 Kreatin',first?'1 Stick · '+variant:'1 Stick · kein Vorrat')
-      +action+selection+'</div>';
+  function creatineFallbackMarkup(date,meals,inHistory=false){
+    if(date<CREATINE_ALTERNATION_START||meals.some(meal=>meal.meal_type==='breakfast'))return '';
+    if(inHistory&&!(state?.intakes||[]).some(row=>row.intake_date===date&&row.confirmed_at))return '';
+    return dailyCreatineReminderMarkup({meal_date:date,meal_type:'breakfast'});
   }
 
   async function confirmCreatineIntake(date,inventoryId){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw new Error('Ungültiges Tagesdatum');
     if(date<'2026-10-11'||date>todayIso())throw new Error('Einnahme ist für diesen Tag noch nicht möglich');
-    if(sourceState.intakes!=='cloud'||sourceState.inventory!=='cloud')throw new Error('Einnahme und Vorrat müssen mit der Cloud synchronisiert sein');
+    if(sourceState.intakes!=='cloud'||sourceState.inventory!=='cloud'||sourceState.products!=='cloud')throw new Error('Einnahme und Vorrat müssen mit der Cloud synchronisiert sein');
     const supabase=client();
     if(!supabase)throw new Error('Cloud-Verbindung fehlt');
     const res=await withTimeout(supabase.rpc('confirm_daily_creatine_intake',{
@@ -2686,7 +2727,7 @@
         '<strong class="food-day-summary-value-v778" data-food-day-protein>… g Protein</strong>'+
         '<button type="button" class="food-day-summary-note-v778 food-day-summary-goto-v838" data-food-day-summary-note data-food-day-summary-goto hidden aria-label="Offenen Tageswert prüfen"></button>'+
       '</div>'+
-      thawTodayAlertsMarkup()+prepAheadAlertMarkup()+
+      thawTodayAlertsMarkup()+prepAheadAlertMarkup()+creatineFallbackMarkup(todayIso(),meals)+
       (meals.length?'<div class="food-meal-list-v544">'+meals.map(mealCard).join('')+'</div>':'<div class="food-empty-card-v544"><h4>Heute ist noch nichts eingeplant.</h4><p>Ein Rezept kann direkt aus dem Rezeptgarten eingeplant werden.</p><button type="button" class="food-action-v544" data-food-jump="recipes">Rezepte öffnen</button></div>');
   }
 
@@ -2748,6 +2789,7 @@
     };
     past.forEach(meal=>groupFor(meal.meal_date).meals.push(meal));
     extras.forEach(extra=>groupFor(extra.consumption_date).extras.push(extra));
+    (data.intakes||[]).filter(row=>row.confirmed_at&&row.intake_date>=CREATINE_ALTERNATION_START&&row.intake_date<todayIso()).forEach(row=>groupFor(row.intake_date));
     const groups=[...byDate.values()].sort((a,b)=>b.date.localeCompare(a.date));
     groups.forEach(group=>group.meals.sort((a,b)=>(a.sort_order||0)-(b.sort_order||0)));
     return '<div class="food-section-head-v544"><div><span>HISTORY</span><h3>Vergangene Tage</h3></div><small>'+
@@ -2767,7 +2809,7 @@
 
   function dayBody(group,expanded,inHistory){
     return '<div class="food-meal-list-v544" data-food-day-items'+(expanded?' data-mounted="true"':'')+'>'+
-      (expanded?group.meals.map(meal=>mealCard(meal,inHistory)).join('')+(group.extras||[]).map(extraHistoryCard).join(''):'')+'</div>';
+      (expanded?creatineFallbackMarkup(group.date,group.meals,inHistory)+group.meals.map(meal=>mealCard(meal,inHistory)).join('')+(group.extras||[]).map(extraHistoryCard).join(''):'')+'</div>';
   }
 
   function mountDayItems(day,date,inHistory){
@@ -2776,7 +2818,7 @@
     const meals=(state.meals||[]).filter(meal=>meal.meal_date===date)
       .sort((a,b)=>Number(a.sort_order||0)-Number(b.sort_order||0));
     const extras=inHistory?(state.extras||[]).filter(extra=>extra.consumption_date===date):[];
-    target.innerHTML=meals.map(meal=>mealCard(meal,inHistory)).join('')+extras.map(extraHistoryCard).join('');
+    target.innerHTML=creatineFallbackMarkup(date,meals,inHistory)+meals.map(meal=>mealCard(meal,inHistory)).join('')+extras.map(extraHistoryCard).join('');
     target.dataset.mounted='true';
     decorateCards(target);
     wire(target);
@@ -6455,6 +6497,11 @@
       if(day.open){expandedHistoryDays.add(date);mountDayItems(day,date,true);}else expandedHistoryDays.delete(date);
     }));
     root.querySelectorAll('[data-food-weigh]').forEach(button=>button.addEventListener('click',()=>weighPendingModal(button.dataset.foodWeigh)));
+    root.querySelectorAll('[data-food-creatine-choice]').forEach(choice=>choice.addEventListener('change',()=>{
+      const stock=creatineStockChoices(todayIso()).find(item=>String(item.id)===String(choice.value));
+      const description=choice.closest('.food-creatine-reminder-v768')?.querySelector('.food-creatine-main-v773 span');
+      if(stock&&description)description.textContent=stock.label+' · '+stock.variant+creatineStockNutrition(stock);
+    }));
     root.querySelectorAll('[data-food-creatine-confirm]').forEach(button=>button.addEventListener('click',async event=>{
       event.stopPropagation();
       const date=String(button.dataset.foodCreatineConfirm||'');

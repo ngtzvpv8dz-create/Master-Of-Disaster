@@ -2121,6 +2121,24 @@
     return totals;
   }
 
+  // V976: confirmed gummies have declared nutrition; the separate intake row
+  // is the only source, never a duplicate snack or ingredient booking.
+  function addConfirmedCreatineToDays(totals,intakes){
+    const counted=new Set();
+    for(const intake of intakes||[]){
+      const date=String(intake.intake_date||'');
+      if(intake.supplement_code!=='esn_creatine_gummies'||!intake.confirmed_at||counted.has(date)||!/^\d{4}-\d{2}-\d{2}$/.test(date))continue;
+      counted.add(date);
+      const n=intake.nutrition_snapshot||{}, grams=number(intake.quantity_g);
+      const kcal=number(n.energy_kcal??n.calories_kcal), protein=number(n.protein_g);
+      const day=totals.get(date)||{kcal:0,protein:0,meals:0,unresolved:0,extras:0};
+      if(kcal===null||protein===null||grams===null){day.unresolved++;day.meals++;}
+      else {day.kcal+=kcal*grams/100;day.protein+=protein*grams/100;day.extras=(day.extras||0)+1;}
+      totals.set(date,day);
+    }
+    return totals;
+  }
+
   function dailySummary(day){
     if(!day||(!day.meals&&!day.extras))return {
       kcal:'0 kcal',protein:'0 g Protein',note:'',label:'Tag gesamt',incomplete:false
@@ -2216,7 +2234,8 @@
       supabase.from('food_inventory_lots').select('id,product_id,inventory_id,best_before_date,purchased_on,created_at,storage_location,unopened_packages,opened_remaining_quantity,opened_remaining_unit,package_quantity,package_unit,batch_data'),
       // Extra-Konsum wird als eigene, bereits gegessene Tagesposition gezählt.
       supabase.from('food_extra_consumptions').select('id,consumption_date,title,quantity,unit,calories_kcal,protein_g,carbohydrates_g,fat_g,nutrition_bounds').gte('consumption_date',from).lte('consumption_date',to).limit(1500),
-      supabase.rpc('food_onion_piece_plan_v967')
+      supabase.rpc('food_onion_piece_plan_v967'),
+      supabase.from('food_creatine_intakes').select('id,intake_date,supplement_code,quantity_g,nutrition_snapshot,confirmed_at').gte('intake_date',from).lte('intake_date',to)
     ]);
     const bad=results.find(result=>result.error);
     if(bad?.error)throw bad.error;
@@ -2257,7 +2276,8 @@
       inventory:results[2].data||[],
       products:results[3].data||[],
       lots:results[4].data||[],
-      extras:results[5].data||[]
+      extras:results[5].data||[],
+      intakes:results[7].data||[]
     };
   }
 
@@ -2313,6 +2333,7 @@
       if(!n?.complete)missing.push(...(n?.missing||[]));
     }
     addConsumedExtrasToDays(totals,(data.extras||[]).filter(x=>String(x.consumption_date)===String(target.meal_date)));
+    addConfirmedCreatineToDays(totals,(data.intakes||[]).filter(x=>String(x.intake_date)===String(target.meal_date)));
     const day=totals.get(String(target.meal_date))||{kcal:0,unresolved:0};
     const complete=day.unresolved===0;
     return {complete,kcal:complete?Math.round(day.kcal):null,missing:[...new Set(missing)],date:target.meal_date};
@@ -2467,6 +2488,7 @@
       }
       // Bereits verzehrte Extras addieren; niemals in Rezept-/Bestandsmengen mischen.
       addConsumedExtrasToDays(dailyTotals,data.extras);
+      addConfirmedCreatineToDays(dailyTotals,data.intakes);
 
       ensureDailyTotalStyle();
       patchNutritionAlarm(root,todayWarnings);
