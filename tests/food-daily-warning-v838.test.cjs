@@ -65,3 +65,5 @@ test('editing an extra preserves its linked product catalog identity',()=>{
   assert.match(runtime,/food-planned-extras-v880[.]js[?]v=\d+-/);
   assert(/version:'V\d+'/.test(index));
 });
+
+require('./food-creatine-forms-v976.test.cjs');
