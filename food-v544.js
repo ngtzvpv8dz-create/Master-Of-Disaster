@@ -851,9 +851,9 @@
     if(!session?.error&&session?.data?.session?.user?.id===userId&&todayIso()===date)show(result.data);
   }
 
-  async function load(showToday,tab='shopping',onSource=null){
+  async function load(showToday,tab='shopping',onSource=null,onlyKeys=null){
     const epoch=loadEpoch;
-    const keys=FOOD_TAB_SOURCES[tab]||FOOD_TAB_SOURCES.today;
+    const keys=onlyKeys||FOOD_TAB_SOURCES[tab]||FOOD_TAB_SOURCES.today;
     const supabase=client();
     if(!supabase)return unavailableSnapshot('Cloud-Verbindung fehlt.');
     let session;
@@ -872,6 +872,7 @@
       return unavailableSnapshot('Cloud-Sitzung ist nicht verfügbar.');
     }
     if(sourceOwner!==user.id){
+      bookedAwaitingRead.clear();
       state=null;
       sourceRequests=new Map();
       sourceState=Object.fromEntries(SOURCE_KEYS.map(key=>[key,'unknown']));
@@ -2533,6 +2534,7 @@
   }
 
   async function confirmCreatineIntake(date,inventoryId){
+    if(bookedAwaitingRead.has('intakes:'+String(date)))return refreshAfterBooking('intakes',date);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw new Error('Ungültiges Tagesdatum');
     if(date<'2026-10-11'||date>todayIso())throw new Error('Einnahme ist für diesen Tag noch nicht möglich');
     if(sourceState.intakes!=='cloud'||sourceState.inventory!=='cloud'||sourceState.products!=='cloud')throw new Error('Einnahme und Vorrat müssen mit der Cloud synchronisiert sein');
@@ -2542,7 +2544,7 @@
       p_intake_date:date,p_inventory_id:inventoryId
     }),'Kreatin-Buchung',15000);
     if(res?.error)throw res.error;
-    await mutate(()=>res.data);
+    await refreshAfterBooking('intakes',date);
     return res.data;
   }
 
@@ -4778,6 +4780,146 @@
     return result;
   }
 
+  // V977: Booking refreshes are server-confirmed reads, not a new navigation.
+  const BOOKING_REFRESH_KEYS={intakes:['intakes','inventory','lots'],
+    meals:['meals','inventory','lots','leftovers','freezer','mealPrepFreezer','prepChecks','onionPlan']};
+  let bookingRefreshQueue=Promise.resolve();
+  const bookedAwaitingRead=new Map();
+
+  function bookingComponentKey(node){
+    for(const attr of ['data-food-meal-card','data-food-plan-day','data-food-history-day','data-food-extra-history','data-food-day-items','data-food-meal-details-slot'])
+      if(node.hasAttribute(attr))return attr+':'+node.getAttribute(attr);
+    return node.tagName+':'+(node.classList.item(0)||'');
+  }
+  function bookingChildren(parent){
+    const counts=new Map();
+    return new Map([...parent.children].map(node=>{
+      const base=bookingComponentKey(node),index=counts.get(base)||0;
+      counts.set(base,index+1);return [base+'#'+index,node];
+    }));
+  }
+  function bookingContainer(node){
+    return node.matches('.food-meal-list-v544,.food-plan-days-v685,.food-plan-day-body-v685,[data-food-plan-day],[data-food-history-day],[data-food-meal-card]');
+  }
+  // Compare only markup owned by FOOD. Nutrition, extras and user-opened
+  // controls can augment the live DOM; an unchanged source node stays intact.
+  function patchBookingChildren(live,oldView,newView){
+    const before=bookingChildren(oldView),after=bookingChildren(newView),mounted=bookingChildren(live);
+    for(const [key,oldNode] of before){
+      if(!after.has(key))mounted.get(key)?.remove();
+    }
+    const ordered=[...after.entries()];
+    for(let i=0;i<ordered.length;i++){
+      const [key,next]=ordered[i],old=before.get(key),current=mounted.get(key);
+      if(old&&current&&old.outerHTML===next.outerHTML)continue;
+      if(old&&current&&bookingContainer(next)&&current.tagName===next.tagName){
+        if(old.className!==next.className)current.className=next.className;
+        patchBookingChildren(current,old,next);
+        continue;
+      }
+      const fragment=document.createDocumentFragment();
+      const replacement=next.cloneNode(true);
+      fragment.append(replacement);
+      // Wire only the new nodes. Existing controls must not receive duplicates.
+      decorateCards(fragment);
+      wire(fragment);
+      if(current){
+        if(current.tagName==='DETAILS'&&replacement.tagName==='DETAILS')replacement.open=current.open;
+        current.replaceWith(fragment);
+      }else{
+        const following=ordered.slice(i+1).map(([k])=>mounted.get(k)).find(node=>node?.parentNode===live);
+        live.insertBefore(fragment,following||null);
+      }
+      mounted.set(key,replacement);
+    }
+  }
+  function bookingView(data){
+    const template=document.createElement('template');
+    template.innerHTML=cloudNotice()+content(data);
+    return template.content;
+  }
+  function bookingVerified(kind,id){
+    return kind==='intakes'
+      ?sourceState.intakes==='cloud'&&(state?.intakes||[]).some(row=>String(row.intake_date)===id&&row.confirmed_at)
+      :sourceState.meals==='cloud'&&(state?.meals||[]).some(row=>String(row.id)===id&&normalizedStatus(row.status)==='completed');
+  }
+  function showBookingReadWarning(root){
+    if(!root||root.getAttribute('aria-hidden')==='true')return;
+    root.querySelector('[data-food-booking-read-warning]')?.remove();
+    const target=root.querySelector('.food-content-v544');
+    if(!target||!bookedAwaitingRead.size)return;
+    target.insertAdjacentHTML('afterbegin','<section class="food-cloud-warning-v548" data-food-booking-read-warning role="status"><div><strong>Buchung bestätigt, Anzeige noch nicht vollständig synchronisiert.</strong><span>Nur die Daten erneut abrufen, nicht erneut buchen.</span></div><button type="button" data-food-booking-read-retry>Anzeige aktualisieren</button></section>');
+    target.querySelector('[data-food-booking-read-retry]')?.addEventListener('click',()=>{
+      for(const [key,{kind,id}] of bookedAwaitingRead)void refreshAfterBooking(kind,id);
+    });
+    for(const {kind,id} of bookedAwaitingRead.values()){
+      for(const button of target.querySelectorAll(kind==='intakes'?'[data-food-creatine-confirm]':'[data-food-complete],[data-food-skip]')){
+        if(String(button.dataset.foodCreatineConfirm||button.dataset.foodComplete||button.dataset.foodSkip)===id){button.disabled=true;button.textContent='Gebucht · Anzeige prüfen';}
+      }
+      if(kind==='meals'){
+        const card=[...target.querySelectorAll('[data-food-meal-card]')].find(node=>node.dataset.foodMealCard===id);
+        card?.querySelectorAll('[data-food-edit-free-meal],[data-food-edit-planned-meal],[data-food-remove-meal-ingredient],[data-food-prep-check],[data-food-allocation-edit]').forEach(button=>button.disabled=true);
+      }
+    }
+  }
+  function refreshAfterBooking(kind,id){
+    id=String(id);
+    const key=kind+':'+id;
+    bookedAwaitingRead.set(key,{kind,id});
+    const refresh=async()=>{
+      const root=ensureRoot(),owner=sourceOwner,tab=activeTab,serial=renderSerial;
+      const stable=Boolean(state&&root?.querySelector('.food-content-v544')&&root.dataset.foodLoadRender!=='loading');
+      const oldState=state,oldSources={...sourceState},oldIssues=cloudIssues;
+      const keys=BOOKING_REFRESH_KEYS[kind];
+      ++loadEpoch;
+      const epoch=loadEpoch;
+      if(stable)tabProgress.get(tab)?.cancelNutrition?.();
+      keys.forEach(source=>sourceRequests.delete(source));
+      root?.dispatchEvent(new CustomEvent('mod-food-nutrition-invalidate-v973',{bubbles:true}));
+      try{
+        if(!stable){await render();}
+        else{
+          await load(null,tab,null,keys);
+          if(epoch!==loadEpoch)return;
+          if(sourceOwner!==owner){await render();return;}
+          if(renderSerial===serial&&activeTab===tab&&root.getAttribute('aria-hidden')!=='true'){
+            const newState=state,newSources=sourceState,newIssues=cloudIssues;
+            let before;
+            // Recreate the old source view using the *current* expansion state
+            // (the user may have opened a card during the server read).
+            try{state=oldState;sourceState=oldSources;cloudIssues=oldIssues;prepDoneSet=new Set((state.prepChecks||[]).map(x=>String(x.ingredient_id)));before=bookingView(state);}
+            finally{state=newState;sourceState=newSources;cloudIssues=newIssues;prepDoneSet=new Set((state.prepChecks||[]).map(x=>String(x.ingredient_id)));}
+            const live=root.querySelector('.food-content-v544');
+            patchBookingChildren(live,before,bookingView(state));
+            // Closed days retain a lazy mount cache. Re-read from the newly
+            // confirmed state when opened, without modifying visible cards.
+            root.querySelectorAll('details[data-food-plan-day]:not([open]),details[data-food-history-day]:not([open])').forEach(day=>{
+              const items=day.querySelector('[data-food-day-items][data-mounted]');
+              if(items){items.replaceChildren();delete items.dataset.mounted;}
+            });
+            const nextSerial=++renderSerial;
+            const progress=tabProgress.get(tab);
+            const needsNutrition=Boolean(progress&&!progress.ready&&FOOD_NUTRITION_TABS.has(tab));
+            const nutrition=needsNutrition?waitForFoodNutrition(root,nextSerial,progress):null;
+            root.dataset.foodLoadRender=String(nextSerial);
+            root.setAttribute('aria-busy','false');
+            if(progress){progress.pending=false;syncProgress(root,tab);}
+            if(nutrition)void nutrition.then(ok=>{
+              if(renderSerial!==nextSerial||tabProgress.get(tab)!==progress)return;
+              progress.error=!ok||FOOD_TAB_SOURCES[tab].some(source=>sourceState[source]!=='cloud');
+              progress.ready=!progress.error;syncProgress(root,tab);
+            });
+          }
+        }
+        if(keys.every(source=>sourceState[source]==='cloud')&&bookingVerified(kind,id))bookedAwaitingRead.delete(key);
+      }catch(error){console.warn('V977 FOOD: Buchung gespeichert, erneutes Lesen fehlgeschlagen',error);}
+      finally{showBookingReadWarning(ensureRoot());}
+    };
+    const queued=bookingRefreshQueue.then(refresh,refresh);
+    bookingRefreshQueue=queued.catch(()=>{});
+    return queued;
+  }
+
   async function saveInventoryStorage(id,opened,usePriority){
     const supabase=client();
     if(!supabase)throw new Error('Cloud-Verbindung fehlt.');
@@ -4825,15 +4967,14 @@
   }
 
   async function completeMeal(id){
+    if(bookedAwaitingRead.has('meals:'+String(id)))return refreshAfterBooking('meals',id);
     const supabase=client();
     if(!supabase){
-      const meal=state?.meals.find(item=>item.id===id);
-      if(meal){meal.status='completed';meal.prepared_at=new Date().toISOString();}
-      return render();
+      throw new Error('Cloud-Verbindung zum sicheren Mahlzeitenabschluss erforderlich.');
     }
     const result=await supabase.rpc('complete_food_meal',{p_meal_id:id});
     if(result.error)throw result.error;
-    await mutate(()=>result.data);
+    await refreshAfterBooking('meals',id);
   }
 
   // V849: Undoing a skipped meal only reopens planning. It never books ingredients.
@@ -4856,6 +4997,7 @@
   }
 
   async function skipMeal(id){
+    if(bookedAwaitingRead.has('meals:'+String(id)))throw new Error('Mahlzeit wurde bereits gebucht. Bitte Anzeige aktualisieren.');
     const meal=(state?.meals||[]).find(item=>String(item.id)===String(id));
     if(!meal||normalizedStatus(meal.status)!=='planned'||meal.inventory_booked_at)throw new Error('Nur noch nicht gebuchte Mahlzeiten können ausfallen.');
     const sb=client();
@@ -6507,15 +6649,16 @@
       const date=String(button.dataset.foodCreatineConfirm||'');
       const choice=button.closest('.food-creatine-reminder-v768')?.querySelector('[data-food-creatine-choice]');
       const inventoryId=String(choice?.value||button.dataset.foodCreatineInventory||'');
-      root.querySelectorAll('[data-food-creatine-confirm]').forEach(btn=>{
+      ensureRoot()?.querySelectorAll('[data-food-creatine-confirm]').forEach(btn=>{
         if(btn.dataset.foodCreatineConfirm===date)btn.disabled=true;
       });
       button.textContent='Wird gebucht …';
       try{await confirmCreatineIntake(date,inventoryId);}
       catch(error){
         alert(error?.message||'Kreatin konnte nicht gebucht werden.');
-        invalidateLoad();
-        await render();
+        ensureRoot()?.querySelectorAll('[data-food-creatine-confirm]').forEach(btn=>{
+          if(btn.dataset.foodCreatineConfirm===date){btn.disabled=false;btn.textContent='Einnehmen';}
+        });
       }
     }));
     root.querySelectorAll('[data-food-meal-toggle]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();toggleMealCard(String(button.dataset.foodMealToggle));}));
@@ -6721,6 +6864,8 @@
     if(activeTab==='plan')root.querySelector('.food-section-head-v544 small')?.remove();
     decorateCards(root);
     wire(root);
+    for(const [key,{kind,id}] of bookedAwaitingRead)if(BOOKING_REFRESH_KEYS[kind].every(source=>sourceState[source]==='cloud')&&bookingVerified(kind,id))bookedAwaitingRead.delete(key);
+    showBookingReadWarning(root);
     return true;
   }
 

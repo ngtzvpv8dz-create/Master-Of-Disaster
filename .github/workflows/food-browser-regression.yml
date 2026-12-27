@@ -35,5 +35,6 @@ jobs:
           for browser in chromium webkit firefox; do
             node tests/food-browser-regression.cjs "$browser" || status=1
             node tests/food-perf-browser.cjs "$browser" || status=1
+            node tests/food-booking-partial-refresh-v977.cjs "$browser" || status=1
           done
           exit "$status"
