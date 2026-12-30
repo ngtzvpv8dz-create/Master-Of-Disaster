@@ -293,6 +293,9 @@ html body.mod-food-v544 .food-modal-card-v544 button[type=submit]{font-size:17px
   z-index:2;
   display:grid;
   grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  /* A source URL or other unbroken detail must not set the grid's width. */
+  min-width:0;
+  overflow-wrap:anywhere;
   gap:12px;
   margin-top:14px;
   padding-top:13px;
@@ -489,7 +492,7 @@ html body.mod-food-v544 .food-modal-card-v544 button[type=submit]{font-size:17px
 }
 
 @media(max-width:560px){
-  .food-recipe-details-v572{grid-template-columns:1fr}
+  .food-recipe-details-v572{grid-template-columns:minmax(0,1fr)}
   .food-shopping-gap-v572{align-items:flex-start!important;flex-direction:column}
   .food-shopping-gap-v572>span{justify-items:start;text-align:left}
   .food-recipe-preview-v572>div{align-items:flex-start;flex-direction:column}
